@@ -1,0 +1,20 @@
+[package]
+name = "smb-skydive-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Single-shot, on-demand helper that reads the Skydive UI and invokes at most one action (Skydive Mic Bridge)"
+
+[lib]
+name = "smb_skydive_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "smb-skydive-helper"
+path = "src/main.rs"
+
+[dependencies]
+smb-core = { path = "../smb-core" }
+smb-skydive = { path = "../smb-skydive" }
+serde.workspace = true
+serde_json.workspace = true

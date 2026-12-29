@@ -1,0 +1,28 @@
+# Rust build artifacts
+/target/
+**/target/
+*.rs.bk
+*.pdb
+*.ilk
+*.exp
+*.obj
+*.lib
+
+# Cargo workspace member lockfiles (the root Cargo.lock is kept)
+/crates/*/Cargo.lock
+
+# Logs and temporary diagnostic output
+*.log
+/logs/
+/tmp/
+/temp/
+smb-diag-report*.json
+
+# Windows / editor noise
+Thumbs.db
+desktop.ini
+.vs/
+.idea/
+.vscode/
+*.swp
+*~

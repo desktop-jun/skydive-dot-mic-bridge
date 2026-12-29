@@ -1,0 +1,18 @@
+[package]
+name = "smb-diag"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only Windows diagnostics CLI for the DJI Wireless Mic Rx (Skydive Mic Bridge)."
+
+[[bin]]
+name = "smb-diag"
+path = "src/main.rs"
+
+[dependencies]
+smb-core = { path = "../smb-core" }
+smb-dji = { path = "../smb-dji" }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+windows = { workspace = true }

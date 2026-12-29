@@ -1,0 +1,14 @@
+[package]
+name = "smb-skydive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Skydive integration for Skydive Mic Bridge: UI Automation state detection, controller and the helper pipe link"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+smb-core = { path = "../smb-core" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

@@ -1,0 +1,26 @@
+[package]
+name = "smb-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight Windows 11 tray application for the DJI Mic Mini 2S / Skydive bridge."
+
+[lib]
+name = "smb_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "smb-app"
+path = "src/main.rs"
+
+[dependencies]
+smb-core = { path = "../smb-core" }
+smb-dji = { path = "../smb-dji" }
+smb-skydive = { path = "../smb-skydive" }
+smb-diag = { path = "../smb-diag" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+wry = { version = "0.58.2", default-features = false }

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Skydive Mic Bridge</title>
+<style>
+/*__STYLE__*/
+</style>
+</head>
+<body>
+<div class="app">
+<header class="toolbar">
+  <div class="brand" title="Skydive Mic Bridge">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
+  </div>
+  <nav class="segmented" aria-label="画面の切り替え">
+    <button type="button" data-tab="dashboard" aria-current="page">ホーム</button>
+    <button type="button" data-tab="settings">設定</button>
+    <button type="button" data-tab="diagnostics">診断</button>
+  </nav>
+  <div class="status">
+    <span id="audio" class="badge" hidden></span>
+    <span id="rx" class="badge dot"></span>
+  </div>
+</header>
+
+<main id="main">
+  <section id="tab-dashboard" class="tab" aria-label="ホーム">
+    <div id="guard" class="banner" role="alert" hidden>
+      <span id="guard-text"></span>
+      <button type="button" class="btn" id="guard-dismiss">確認した</button>
+    </div>
+
+    <article class="hero" id="hero">
+      <div class="hero-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
+        <i class="state-dot"></i>
+      </div>
+      <div class="hero-text" role="status">
+        <p class="hero-title"><span id="headline">読み込み中…</span><button type="button" class="help" id="status-help" aria-label="この状態の説明" hidden>?</button></p>
+        <p class="hero-sub" id="next-press"></p>
+      </div>
+      <div class="hero-side">
+        <span class="limit" id="limit" hidden></span>
+        <button type="button" class="btn primary" id="hero-enable-helper" hidden>Skydive に接続…</button>
+        <button type="button" class="btn primary" id="hero-begin" hidden>許可を始める…</button>
+        <button type="button" class="btn primary" id="hero-shortcut" hidden>ショートカットを設定…</button>
+        <button type="button" class="btn" id="hero-dismiss" hidden>確認した</button>
+      </div>
+      <div class="hero-feedback" role="status">
+        <p class="feedback" id="feedback" hidden><span class="feedback-tag">最後に押したとき</span><span id="feedback-text"></span></p>
+      </div>
+    </article>
+
+    <h2 class="group-label" id="skydive-title">Skydive</h2>
+    <div class="group" role="group" aria-labelledby="skydive-title">
+      <div class="row">
+        <span class="row-label">接続<button type="button" class="help" id="sky-helper-detail" aria-label="Skydive との接続 の説明">?</button></span>
+        <span class="row-value">
+          <span id="sky-helper" class="badge dot"></span>
+          <button type="button" id="enable-helper" class="btn" hidden>Skydive に接続…</button>
+          <button type="button" id="disable-helper" class="btn" hidden>切断</button>
+        </span>
+      </div>
+      <div class="row">
+        <span class="row-label">状態<button type="button" class="help" id="sky-last" aria-label="Skydive の状態 の説明" hidden>?</button></span>
+        <span class="row-value">
+          <span id="sky-state" class="badge dot"></span>
+          <button type="button" id="stop-task" class="btn" hidden>停止</button>
+        </span>
+      </div>
+      <div class="row">
+        <span class="row-label">マイクの使用<button type="button" class="help" aria-label="マイクの使用 の説明" data-help="いま Skydive がマイクを使っているかどうかです。Windows の音声の記録から読み取って表示するだけで、音声の設定は変更しません。">?</button></span>
+        <span class="row-value"><span id="sky-mic" class="badge"></span></span>
+      </div>
+    </div>
+
+    <section id="consent" hidden>
+      <h2 class="group-label">マイクの下ボタン</h2>
+      <div class="group">
+        <label class="row" id="consent-on" hidden>
+          <span class="row-label"><span id="control-name">下ボタンで Skydive を操作</span><button type="button" class="help" aria-label="下ボタンで Skydive を操作 の説明" data-help="オンの間、マイクの下ボタンを1回押すと、Skydive の聞き取りを始めたり止めたりします。&#10;オフにすると、下ボタンを押しても何も起きません。どちらでも、マイクは普通のマイクとして使えます。">?</button></span>
+          <input id="control" type="checkbox" role="switch" class="switch" aria-labelledby="control-name">
+        </label>
+        <div class="row">
+          <span class="row-label">下ボタンの許可<button type="button" class="help" aria-label="下ボタンの許可 の説明" data-help="最初に一度だけ、手元のマイクの下ボタンを押して許可します。同じ受信機につながるすべてのマイクが対象です。&#10;許可のための1回では Skydive は操作しません。取り消すと、もう一度許可するまで下ボタンでは何も操作しません。">?</button></span>
+          <span class="row-value" id="consent-begin" hidden>
+            <span class="value">未許可</span>
+            <button type="button" class="btn" id="begin">許可を始める…</button>
+          </span>
+          <span class="row-value waiting" id="consent-wait" hidden>
+            <span>下ボタンを1回押してください</span>
+            <span class="countdown"><span id="countdown"></span> 秒</span>
+            <button type="button" class="btn" id="cancel">キャンセル</button>
+          </span>
+          <span class="row-value" id="consent-granted" hidden>
+            <span class="value">許可済み</span>
+            <button type="button" class="btn" id="revoke">許可を取り消す</button>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <div class="cards" id="cards" hidden></div>
+    <p class="footnote" id="note" hidden></p>
+  </section>
+
+  <section id="tab-settings" class="tab" aria-label="設定" hidden>
+    <h2 class="group-label">Skydive</h2>
+    <div class="group">
+      <div class="row">
+        <span class="row-label"><span id="shortcut-title">起動ショートカット</span><button type="button" class="help" aria-label="起動ショートカット の説明" data-help="Skydive が画面に出ていないときに、下ボタンで送るキーです。枠をクリックして、使いたいキーを同時に押すと記録します。&#10;未設定（×）なら何も押しません。">?</button></span>
+        <span class="row-value">
+          <button type="button" id="recorder" class="recorder" aria-describedby="shortcut-title recorder-hint"></button>
+          <button class="btn" type="button" id="shortcut-default">既定</button>
+          <button class="btn icon" type="button" id="shortcut-clear" aria-label="クリア" title="クリア（未設定にする）">×</button>
+        </span>
+        <p id="recorder-hint" class="row-note" role="status"></p>
+      </div>
+      <label class="row">
+        <span class="row-label"><span id="smart-name">1回押しで起動と開始</span><button type="button" class="help" aria-label="1回押しで起動と開始 の説明" data-help="オンにすると、Skydive が作業している間に下ボタンを1回押したとき、その作業を止めます。">?</button></span>
+        <input id="smart" type="checkbox" role="switch" class="switch" aria-labelledby="smart-name">
+      </label>
+    </div>
+
+    <h2 class="group-label">安全と音量</h2>
+    <div class="group">
+      <label class="row">
+        <span class="row-label"><span id="suppress-name">下ボタンの音量アップを防ぐ</span><button type="button" class="help" aria-label="下ボタンの音量アップを防ぐ の説明" data-help="下ボタンを押したときに Windows の音量が上がるのを防ぎます。&#10;このアプリが動いていて、下ボタンで Skydive を操作できる間だけ働きます。ほかのキーボードの音量キーはそのまま使えます。">?</button></span>
+        <input id="suppress" type="checkbox" role="switch" class="switch" aria-labelledby="suppress-name">
+      </label>
+      <form id="limit-form" class="row" novalidate>
+        <span class="row-label">聞き取りの自動停止<button type="button" class="help" id="limit-text" aria-label="聞き取りの自動停止 の説明">?</button></span>
+        <span class="row-value" id="limit-preset">
+          <span class="popup"><select id="limit-select" aria-label="聞き取りを止めるまでの時間"></select></span>
+        </span>
+        <span class="row-value" id="limit-custom" hidden>
+          <input id="minutes" type="number" min="1" max="1440" step="1" inputmode="numeric" aria-label="上限時間（分）">
+          <span class="unit">分後</span>
+          <button class="btn" type="submit">保存</button>
+          <button class="btn" type="button" id="limit-cancel">キャンセル</button>
+        </span>
+      </form>
+    </div>
+
+    <h2 class="group-label">アプリ</h2>
+    <div class="group">
+      <label class="row">
+        <span class="row-label"><span id="autostart-name">ログイン時に自動起動</span><button type="button" class="help" aria-label="ログイン時に自動起動 の説明" data-help="オンにすると、Windows にサインインしたときにこのアプリを起動します。初期はオフです。&#10;登録するのは HKCU\…\Run だけです。">?</button></span>
+        <input id="autostart" type="checkbox" role="switch" class="switch" aria-labelledby="autostart-name">
+      </label>
+    </div>
+    <p class="footnote">このアプリは Windows のドライバー、DJI 機器の設定、Windows のオーディオ設定を変更しません。</p>
+  </section>
+
+  <section id="tab-diagnostics" class="tab" aria-label="診断" hidden>
+    <div class="group">
+      <label class="row">
+        <span class="row-label"><span id="dryrun-name">Dry-Run（お試しモード）</span><button type="button" class="help" aria-label="Dry-Run の説明" data-help="オンの間は、状態の読み取りと記録だけを行い、Skydive は操作しません。動きを確かめたいときに使います。">?</button></span>
+        <input id="dryrun" type="checkbox" role="switch" class="switch" aria-labelledby="dryrun-name">
+      </label>
+    </div>
+
+    <h2 class="group-label">検出<button type="button" class="help" id="audio-note" aria-label="音声経路の説明">?</button></h2>
+    <div class="group">
+      <div id="detection" class="rows"></div>
+      <div class="row">
+        <span class="row-label">機能の確認状態<button type="button" class="help" id="capabilities-help" aria-label="機能の確認状態 の詳細">?</button></span>
+        <span class="row-value"><span id="capabilities" class="badge"></span></span>
+      </div>
+      <details id="winusb" class="disclosure">
+        <summary>任意: WinUSB を使う場合の手順</summary>
+        <div class="disclosure-body">
+          <p>シリアルと電池の取得に使います。このアプリはドライバーを変更しません。バインドする場合も、対象は子インターフェース <b>MI_04</b>（モバイルRXは MI_06）だけです。音声の MI_01 や複合デバイス全体は変更しないでください。バインド後の動作は実機未確認です。</p>
+          <p>元に戻す手順:</p>
+          <ol>
+            <li>アプリを「安全終了」し、自動起動がオフであることを確認します。</li>
+            <li>デバイスマネージャーを開きます（Win + X）。</li>
+            <li>ハードウェア ID に VID_2CA3 を含む MI_04 / MI_06 を右クリックし「デバイスのアンインストール」。</li>
+            <li>「このデバイスのドライバー ソフトウェアを削除する」にチェックを入れて実行します。</li>
+            <li>「ハードウェア変更のスキャン」を行うか、USB を抜き差しします。</li>
+            <li>MI_04 / MI_06 が元の状態に戻り、DJI のオーディオ入力が表示されることを確認します。</li>
+          </ol>
+        </div>
+      </details>
+    </div>
+
+    <div class="log-head">
+      <h2 class="group-label">ログ</h2>
+      <span class="log-actions">
+        <button type="button" class="btn" id="copy-log">匿名ログをコピー</button>
+        <button type="button" class="btn" id="export">診断 JSON を保存</button>
+      </span>
+    </div>
+    <div id="log" tabindex="0" role="region" aria-label="ログ"></div>
+    <footer class="diag-footer">
+      <span id="about" class="about"></span>
+      <button type="button" class="btn" id="exit">安全終了</button>
+    </footer>
+  </section>
+</main>
+</div>
+
+<div id="help-pop" role="tooltip" hidden></div>
+<div role="status"><div id="toast" hidden></div></div>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-body"></p>
+  <form method="dialog" class="dialog-actions">
+    <button class="btn" value="cancel" autofocus>キャンセル</button>
+    <button class="btn primary" value="ok" id="confirm-ok"></button>
+  </form>
+</dialog>
+<script>
+/*__SCRIPT__*/
+</script>
+</body>
+</html>
