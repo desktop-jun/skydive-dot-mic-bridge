@@ -59,6 +59,7 @@ use smb_diag::redact::redact_text;
 use smb_dji::live::is_dji_hid_path;
 
 use crate::bridge::{self, UiEffect, UiModel};
+use crate::locale::Language;
 use crate::model::DashboardSnapshot;
 use crate::runtime::{RuntimeCommand, UpdateNotifier, WorkerHandle};
 use crate::shell_state::{
@@ -114,7 +115,7 @@ pub fn enable_per_monitor_dpi_awareness() {
 /// メッセージボックスを表示する（起動エラーの案内のみ）.
 pub fn show_message(hwnd: HWND, title: &str, text: &str) {
     let title_w = wide(title);
-    let text_w = wide(text);
+    let text_w = wide(&Language::current().message(text));
     // SAFETY: 一時的に生成した UTF-16 文字列は呼び出し中ずっと有効。
     unsafe {
         let _ = MessageBoxW(
@@ -237,7 +238,7 @@ fn script(state: &UiState, code: &str) {
 }
 
 fn toast(state: &UiState, message: &str) {
-    if let Ok(json) = serde_json::to_string(message) {
+    if let Ok(json) = serde_json::to_string(&Language::current().message(message)) {
         script(state, &format!("window.smb&&smb.toast({json})"));
     }
 }
@@ -279,7 +280,12 @@ unsafe fn update_tray(state: &mut UiState, snapshot: &DashboardSnapshot) {
 
     let change = state.visual.observe(snapshot.status.state);
     state.tray.set_icon(change.icon);
-    state.tray.set_tooltip(&snapshot.status.tooltip_ja());
+    let lang = Language::current();
+    state.tray.set_tooltip(&format!(
+        "{} — {}",
+        lang.label(&snapshot.status.headline_ja),
+        lang.label(&snapshot.status.next_press_ja)
+    ));
     match change.timer {
         TimerCommand::Start => {
             let _ = SetTimer(state.hwnd, BLINK_TIMER, BLINK_INTERVAL_MS, None);

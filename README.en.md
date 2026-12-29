@@ -14,7 +14,9 @@ Press the **lower link button** on a DJI Mic Mini 2S once to start voice input i
 
 **v1.0.0 is unsigned.** Before running `smb-app.exe`, follow the steps below to compare its SHA-256 hash with the value in `SHA256SUMS.txt`.
 
-Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (the UI is in Japanese).
+Skydive Mic Bridge runs in the Windows system tray.
+
+**Display language** · Starting with v1.1.0 the app uses Japanese when your Windows display language is Japanese and English otherwise. After changing your display language, sign out of Windows if prompted and relaunch the app. Keyboard layout and regional formats do not affect the interface. The original v1.0.0 release uses Japanese only.
 
 1. Download `smb-app.exe` from **[Releases](https://github.com/desktop-jun/skydive-mic-bridge/releases/latest)**. This single file is all you need to run.
 
@@ -33,15 +35,15 @@ Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (t
 
 2. Connect your receiver to the PC via USB.
 3. Start Skydive Mic Bridge (`smb-app.exe`). **You can set up the bridge without starting Skydive first.**
-4. If you see **"Skydive に接続…"** (Connect to Skydive), click it and approve the Windows prompt.
-5. Click **"許可を始める…"** (Begin authorization), then press the mic's lower button once within 60 seconds. This first press only grants permission. It does not start voice input.
+4. If you see **Connect to Skydive…** (Skydive に接続…), click it and approve the Windows prompt.
+5. Click **Begin authorization…** (許可を始める…), then press the mic's lower button once within 60 seconds. This first press only grants permission. It does not start voice input.
 
 **After setup**
 
 If the Skydive launch shortcut (default `Ctrl+Shift+Space`) works on your PC, you can leave the Skydive window closed. Press the lower button once to bring up Skydive and start voice input. Press it again to stop listening. If Skydive is working on a task, press the same button once to stop the task.
 
 - If the shortcut doesn't bring up Skydive, start Skydive manually.
-- To revoke permission for this receiver, click **"許可を取り消す"** (Revoke permission).
+- To revoke permission for this receiver, click **Revoke access** (許可を取り消す).
 
 ![Skydive Mic Bridge home screen preview (light mode)](docs/images/home-light.png)
 

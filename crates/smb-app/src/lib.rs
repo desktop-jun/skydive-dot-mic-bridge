@@ -9,6 +9,7 @@
 
 pub mod autostart;
 pub mod bridge;
+mod locale;
 pub mod model;
 pub mod runtime;
 pub mod shell_state;
@@ -31,3 +32,8 @@ pub const APP_TITLE: &str = "Skydive Mic Bridge";
 
 /// バージョン文字列（Cargo.toml の version）.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Translate an application message for the current Windows display language.
+pub fn display_message(source: &str) -> String {
+    locale::Language::current().message(source)
+}

@@ -18,6 +18,7 @@
 
 use std::process::ExitCode;
 
+use smb_app::display_message;
 use smb_app::storage;
 use smb_app::{APP_TITLE, APP_VERSION};
 
@@ -58,7 +59,7 @@ fn main() -> ExitCode {
         }
         Some("--help") | Some("-h") => {
             attach_parent_console();
-            print!("{HELP_TEXT}");
+            print!("{}", display_message(HELP_TEXT));
             ExitCode::SUCCESS
         }
         Some("--version") | Some("-V") => {
@@ -68,8 +69,8 @@ fn main() -> ExitCode {
         }
         Some(other) => {
             attach_parent_console();
-            eprintln!("不明な引数です: {other}");
-            eprint!("{HELP_TEXT}");
+            eprintln!("{} {other}", display_message("不明な引数です:"));
+            eprint!("{}", display_message(HELP_TEXT));
             ExitCode::from(2)
         }
     }
@@ -118,7 +119,8 @@ fn run_embedded_helper(args: &[String]) -> ExitCode {
         // エラー文面はそのまま出さない（引数にトークンが紛れていても表示しない）.
         _ => {
             attach_parent_console();
-            eprintln!("--skydive-helper: 引数が正しくありません");
+            let msg = "--skydive-helper: 引数が正しくありません";
+            eprintln!("{}", display_message(msg));
             return ExitCode::from(2);
         }
     };
@@ -133,7 +135,8 @@ fn serve_embedded_helper(pipe: &str, parent_pid: u32, token: &str) -> ExitCode {
         Ok(ui) => ui,
         Err(_) => {
             attach_parent_console();
-            eprintln!("--skydive-helper: Skydive の画面を読み取る準備ができませんでした");
+            let msg = "--skydive-helper: Skydive の画面を読み取る準備ができませんでした";
+            eprintln!("{}", display_message(msg));
             return ExitCode::from(5);
         }
     };
@@ -141,12 +144,14 @@ fn serve_embedded_helper(pipe: &str, parent_pid: u32, token: &str) -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(smb_skydive::HelperIpcError::Rejected(_)) => {
             attach_parent_console();
-            eprintln!("--skydive-helper: 接続相手の確認に失敗しました");
+            let msg = "--skydive-helper: 接続相手の確認に失敗しました";
+            eprintln!("{}", display_message(msg));
             ExitCode::from(4)
         }
         Err(_) => {
             attach_parent_console();
-            eprintln!("--skydive-helper: アプリとの接続を確立できませんでした");
+            let msg = "--skydive-helper: アプリとの接続を確立できませんでした";
+            eprintln!("{}", display_message(msg));
             ExitCode::from(5)
         }
     }
@@ -202,7 +207,7 @@ fn run_self_check() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(message) => {
-            println!("self-check: FAIL: {message}");
+            println!("self-check: FAIL: {}", display_message(&message));
             ExitCode::from(1)
         }
     }
@@ -218,10 +223,10 @@ fn self_check() -> Result<(), String> {
     match &loaded.status {
         smb_app::storage::LoadStatus::Loaded => println!("    status: Loaded"),
         smb_app::storage::LoadStatus::Missing => {
-            println!("    status: Missing（安全な既定値で初期化: 自動起動 OFF・起動ショートカット Ctrl+Shift+Space）")
+            println!("    status: Missing (safe defaults, autostart OFF, Ctrl+Shift+Space)")
         }
         smb_app::storage::LoadStatus::Recovered { reason } => {
-            println!("    status: Recovered（破損のため安全な既定値へフォールバック: {reason}）")
+            println!("    status: Recovered (using safe defaults: {reason})")
         }
     }
     let config = loaded.config;
@@ -233,9 +238,9 @@ fn self_check() -> Result<(), String> {
         config
             .skydive_launch_shortcut
             .as_deref()
-            .unwrap_or("未設定")
+            .unwrap_or("(not set)")
     );
-    println!("    autostart: 初期 OFF（ユーザーが ON にした時のみ HKCU Run を更新）");
+    println!("    autostart: OFF by default (HKCU Run requires opt-in)");
     // 保存先は一時ファイルに差し替える（実設定ファイルは書き換えない）.
     let _ = std::fs::remove_file(&temp_path);
 
@@ -243,7 +248,7 @@ fn self_check() -> Result<(), String> {
     let setup = smb_app::wiring::prepare_gui()?;
     let autostart_before = setup.autostart_enabled;
     println!(
-        "[2] HKCU Run auto-start (read-only): {}（変更しません）",
+        "[2] HKCU Run auto-start (read-only): {} (unchanged)",
         if autostart_before { "ON" } else { "OFF" }
     );
 
@@ -265,21 +270,26 @@ fn self_check() -> Result<(), String> {
         snapshot.consent.button_control,
         snapshot.consent.has_consent
     );
-    println!("    rx: {}", snapshot.rx.summary_line());
+    let receiver = display_message(&snapshot.rx.summary_line());
+    println!("    rx: {receiver}");
     println!(
         "    audio_path(observed={}): {}",
         snapshot.audio_path.observed,
-        snapshot.audio_path.headline()
+        display_message(snapshot.audio_path.headline())
     );
-    println!("    tx_cards: {} 台分", snapshot.tx_cards.len());
+    println!("    tx_cards: {}", snapshot.tx_cards.len());
     for card in &snapshot.tx_cards {
-        println!("      - {}", card.summary_line());
+        println!("      - {}", display_message(&card.summary_line()));
     }
-    println!("    capabilities: {} 行", snapshot.capabilities.len());
-    println!("    detection: {}", snapshot.detection.summary_line());
-    println!("    skydive: {}", snapshot.skydive.summary_line());
-    println!("    {}", snapshot.skydive_helper.summary_line());
-    println!("    {}", snapshot.skydive_mic_text());
+    println!("    capabilities: {}", snapshot.capabilities.len());
+    let detection = display_message(&snapshot.detection.summary_line());
+    println!("    detection: {detection}");
+    let skydive = display_message(&snapshot.skydive.summary_line());
+    println!("    skydive: {skydive}");
+    let helper = display_message(&snapshot.skydive_helper.summary_line());
+    println!("    {helper}");
+    let mic = display_message(&snapshot.skydive_mic_text());
+    println!("    {mic}");
     println!(
         "    skydive_permission_required={} helper_connected={}",
         snapshot.skydive_permission_required,
@@ -304,7 +314,7 @@ fn self_check() -> Result<(), String> {
     // 6. 自動起動状態が変わっていないことを確認（読み取りのみ）.
     let after = smb_app::wiring::prepare_gui()?.autostart_enabled;
     println!(
-        "[6] HKCU Run auto-start after: {}（before と同一: {}）",
+        "[6] HKCU Run auto-start after: {} (matches initial state: {})",
         if after { "ON" } else { "OFF" },
         after == autostart_before
     );
@@ -318,6 +328,6 @@ fn self_check() -> Result<(), String> {
 }
 
 fn fail(message: &str) -> ExitCode {
-    eprintln!("{message}");
+    eprintln!("{}", display_message(message));
     ExitCode::from(1)
 }

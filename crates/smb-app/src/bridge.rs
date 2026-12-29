@@ -13,6 +13,7 @@ use smb_core::status::{
 };
 use smb_core::target::{SkydiveState, TargetResult};
 
+use crate::locale::Language;
 use crate::model::{
     guard_trigger_label, DashboardSnapshot, DetectionState, IdentityBadge, LogEntry, LogLevel,
     TxCardView, AUDIO_PATH_NOTE,
@@ -244,9 +245,21 @@ pub fn decide(action: UiAction, snapshot: &DashboardSnapshot) -> Result<UiEffect
 
 /// ログを 1 行 1 件の文字列にする（コピー用）。
 pub fn format_log_text(entries: &[LogEntry]) -> String {
+    log_text(entries, Language::current())
+}
+
+fn log_text(entries: &[LogEntry], lang: Language) -> String {
     entries
         .iter()
-        .map(LogEntry::format_line)
+        .map(|entry| {
+            format!(
+                "[{:>4}:{:03}] [{}] {}",
+                entry.timestamp_ms / 1000,
+                entry.timestamp_ms % 1000,
+                lang.label(entry.level.tag()),
+                lang.message(&entry.message)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\r\n")
 }
@@ -417,6 +430,16 @@ fn badge(text: impl Into<String>, tone: &'static str, hint: impl Into<String>) -
     }
 }
 
+impl UiBadge {
+    fn localized(self, lang: Language) -> Self {
+        Self {
+            text: lang.message(&self.text),
+            hint: lang.message(&self.hint),
+            tone: self.tone,
+        }
+    }
+}
+
 fn rx_badge(s: &DashboardSnapshot) -> UiBadge {
     let hint = s.rx.summary_line();
     if !s.rx.connected {
@@ -465,21 +488,21 @@ fn next_press_key(next: NextPress) -> &'static str {
     }
 }
 
-fn status_view(s: &DashboardSnapshot) -> UiStatus {
+fn status_view(s: &DashboardSnapshot, lang: Language) -> UiStatus {
     UiStatus {
         key: s.status.state.key(),
         color_name: s.status.state.color_name(),
         color: format!("#{:06x}", s.status.state.rgb()),
-        label: s.status.state.label_ja(),
-        headline: s.status.headline_ja.clone(),
-        next_press: s.status.next_press_ja.clone(),
+        label: lang.label(s.status.state.label_ja()),
+        headline: lang.message(&s.status.headline_ja),
+        next_press: lang.message(&s.status.next_press_ja),
         next_press_key: next_press_key(s.status.next_press),
         attention: s.status.attention.map(attention_key),
         can_dismiss: s.status.state == BridgeVisualState::StopUnconfirmedAlert,
     }
 }
 
-fn feedback_view(feedback: &PressFeedback) -> UiFeedback {
+fn feedback_view(feedback: &PressFeedback, lang: Language) -> UiFeedback {
     UiFeedback {
         kind: match feedback.kind {
             FeedbackKind::Done => "done",
@@ -488,7 +511,7 @@ fn feedback_view(feedback: &PressFeedback) -> UiFeedback {
             FeedbackKind::ConsentGranted => "consent_granted",
         },
         reason: feedback.reason.map(NoActionReason::key),
-        message: feedback.message_ja.clone(),
+        message: lang.message(&feedback.message_ja),
     }
 }
 
@@ -498,7 +521,7 @@ fn telemetry_note(s: &DashboardSnapshot) -> Option<&'static str> {
         .then_some("この接続方法では、マイクの電池残量とケースへの出し入れは表示されません。")
 }
 
-fn tx_view(slot: u8, card: &TxCardView) -> UiTx {
+fn tx_view(slot: u8, card: &TxCardView, lang: Language) -> UiTx {
     let badge = match &card.identity {
         IdentityBadge::SerialVerified { masked_serial } => badge(
             format!("シリアル確認済 {masked_serial}"),
@@ -525,7 +548,11 @@ fn tx_view(slot: u8, card: &TxCardView) -> UiTx {
     UiTx {
         slot,
         slot_label: card.slot_label.clone(),
-        name: card.display_name.clone(),
+        name: if card.display_name_is_user_set {
+            card.display_name.clone()
+        } else {
+            lang.message(&card.display_name)
+        },
         user_name: if card.display_name_is_user_set {
             card.display_name.clone()
         } else {
@@ -533,19 +560,19 @@ fn tx_view(slot: u8, card: &TxCardView) -> UiTx {
         },
         can_rename: card.tx_id.is_some(),
         connected: card.connected,
-        badge,
+        badge: badge.localized(lang),
         battery: card.battery.map(|b| UiBattery {
             gauge_raw: b.gauge_raw,
             charging: b.charging,
-            label: b.short_label(),
-            text: b.text(),
+            label: lang.message(&b.short_label()),
+            text: lang.message(&b.text()),
         }),
         mode: match card.mode {
             TxMode::Normal => UiMode::Normal,
             TxMode::Skydive => UiMode::Skydive,
         },
         can_mode: card.can_toggle_mode,
-        mode_reason,
+        mode_reason: lang.message(&mode_reason),
         can_register: card.can_reconfirm_register,
         register_needs_confirm: register_needs_confirm(card),
         can_clear: card.can_clear_binding,
@@ -566,7 +593,7 @@ fn unknown_cause_ja(s: &DashboardSnapshot) -> &'static str {
     }
 }
 
-fn skydive_view(s: &DashboardSnapshot) -> UiSkydive {
+fn skydive_view(s: &DashboardSnapshot, lang: Language) -> UiSkydive {
     let (key, text, tone) = match s.skydive.state {
         SkydiveState::NotRunning => ("not_running", "画面に出ていません", "muted"),
         SkydiveState::IdleNotListening => ("idle", "待機中", "ok"),
@@ -576,18 +603,21 @@ fn skydive_view(s: &DashboardSnapshot) -> UiSkydive {
     };
     UiSkydive {
         key,
-        text,
+        text: lang.label(text),
         tone,
-        reason: s.skydive.reason.clone(),
+        reason: lang.message(&s.skydive.reason),
         active: matches!(
             s.skydive.state,
             SkydiveState::Listening | SkydiveState::TaskRunning
         ),
         // 状態不明のときは、直近の操作より「なぜ読めないか」を優先して出す。
         last: if s.skydive.state == SkydiveState::Unknown {
-            Some(unknown_cause_ja(s).to_string())
+            Some(lang.message(unknown_cause_ja(s)))
         } else {
-            s.skydive.last_result.as_ref().map(last_result_text)
+            s.skydive
+                .last_result
+                .as_ref()
+                .map(|result| lang.message(&last_result_text(result)))
         },
     }
 }
@@ -612,31 +642,36 @@ fn last_result_text(result: &crate::model::ActionResultView) -> String {
 impl UiModel {
     /// スナップショットから画面表示用の値を作る。
     pub fn from_snapshot(s: &DashboardSnapshot) -> Self {
+        Self::for_language(s, Language::current())
+    }
+
+    fn for_language(s: &DashboardSnapshot, lang: Language) -> Self {
         let detection = [&s.detection.hid, &s.detection.bulk]
             .into_iter()
             .map(|status| UiDetection {
-                name: status.method.label(),
-                state: status.state.label(),
+                name: lang.label(status.method.label()),
+                state: lang.label(status.state.label()),
                 tone: match status.state {
                     DetectionState::Ready => "ok",
                     DetectionState::Error => "danger",
                     DetectionState::Unverified => "warn",
                     DetectionState::NotBound | DetectionState::NotPresent => "muted",
                 },
-                detail: status.detail.clone(),
+                detail: lang.message(&status.detail),
             })
             .collect();
         Self {
             version: APP_VERSION,
             dry_run: s.dry_run,
-            rx: rx_badge(s),
-            audio: audio_badge(s),
+            rx: rx_badge(s).localized(lang),
+            audio: audio_badge(s).map(|b| b.localized(lang)),
             audio_note: format!(
-                "{} — {} {AUDIO_PATH_NOTE}",
-                s.audio_path.headline(),
-                s.audio_path.detail()
+                "{} — {} {}",
+                lang.label(s.audio_path.headline()),
+                lang.label(s.audio_path.detail()),
+                lang.label(AUDIO_PATH_NOTE)
             ),
-            status: status_view(s),
+            status: status_view(s, lang),
             consent: UiConsent {
                 has_consent: s.consent.has_consent,
                 button_control: s.consent.button_control,
@@ -644,25 +679,25 @@ impl UiModel {
                 remaining_s: seconds(s.consent.pending_remaining_ms),
                 can_begin: s.consent.can_begin,
             },
-            feedback: s.last_feedback.as_ref().map(feedback_view),
+            feedback: s.last_feedback.as_ref().map(|f| feedback_view(f, lang)),
             listening: UiListening {
                 max_minutes: s.listening_limit.max_minutes,
                 remaining_s: seconds(s.listening_limit.remaining_ms),
-                text: s.listening_limit.text(),
+                text: lang.message(&s.listening_limit.text()),
             },
             tx: s
                 .tx_cards
                 .iter()
                 .zip(1u8..)
                 .filter(|(card, _)| shows_card(card))
-                .map(|(card, slot)| tx_view(slot, card))
+                .map(|(card, slot)| tx_view(slot, card, lang))
                 .collect(),
-            note: telemetry_note(s),
-            skydive: skydive_view(s),
+            note: telemetry_note(s).map(|text| lang.label(text)),
+            skydive: skydive_view(s, lang),
             skydive_helper: UiSkydiveHelper {
                 status: s.skydive_helper.state.key(),
                 pid: s.skydive_helper.pid,
-                detail_ja: s.skydive_helper.detail_ja.clone(),
+                detail_ja: lang.message(&s.skydive_helper.detail_ja),
             },
             skydive_permission_required: s.skydive_permission_required,
             skydive_mic_active: s.skydive_mic_active,
@@ -671,10 +706,10 @@ impl UiModel {
                 .as_ref()
                 .filter(|warning| warning.active)
                 .map(|warning| {
-                    format!(
+                    lang.message(&format!(
                         "聞き取り停止を確認できませんでした（{}）。Skydive の画面で状態を確認してください。",
                         guard_trigger_label(warning.trigger)
-                    )
+                    ))
                 }),
             settings: UiSettings {
                 shortcut: s
@@ -693,8 +728,8 @@ impl UiModel {
                 .capabilities
                 .iter()
                 .map(|line| UiChip {
-                    label: line.label.clone(),
-                    state: line.state_label.clone(),
+                    label: lang.message(&line.label),
+                    state: lang.message(&line.state_label),
                     tone: match line.state_label.as_str() {
                         "確認済み" => "ok",
                         "未確認" => "warn",
@@ -711,9 +746,9 @@ impl UiModel {
                         entry.timestamp_ms / 1000,
                         entry.timestamp_ms % 1000
                     ),
-                    level: entry.level.tag(),
+                    level: lang.label(entry.level.tag()),
                     warning: entry.level == LogLevel::Warning,
-                    message: entry.message.clone(),
+                    message: lang.message(&entry.message),
                 })
                 .collect(),
             press: s.press_seq,
@@ -728,7 +763,13 @@ impl UiModel {
 
 /// 埋め込みの画面（CSS と JS を 1 つの HTML にまとめる）。
 pub fn page_html() -> String {
+    page_for(Language::current())
+}
+
+fn page_for(lang: Language) -> String {
     include_str!("../assets/index.html")
+        .replace("lang=\"ja\"", &format!("lang=\"{}\"", lang.tag()))
+        .replace("/*__I18N__*/", include_str!("../assets/i18n.js"))
         .replace("/*__STYLE__*/", include_str!("../assets/style.css"))
         .replace("/*__SCRIPT__*/", include_str!("../assets/app.js"))
 }
@@ -1023,7 +1064,7 @@ mod tests {
         s.skydive_helper.detail_ja = "管理者の確認がキャンセルされました".to_string();
         s.skydive_permission_required = true;
         s.skydive_mic_active = Some(false);
-        let model = UiModel::from_snapshot(&s);
+        let model = UiModel::for_language(&s, Language::Japanese);
         let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
         assert_eq!(json["skydive_helper"]["status"], "disconnected");
         assert!(json["skydive_helper"]["pid"].is_null());
@@ -1088,8 +1129,8 @@ mod tests {
         use smb_skydive::uia::fixtures;
         use smb_skydive::CaptureState;
         let skydive_line = |s: &DashboardSnapshot| {
-            let json: serde_json::Value =
-                serde_json::from_str(&UiModel::from_snapshot(s).to_json()).unwrap();
+            let model = UiModel::for_language(s, Language::Japanese);
+            let json: serde_json::Value = serde_json::from_str(&model.to_json()).unwrap();
             json["skydive"]["last"].as_str().map(str::to_string)
         };
         let with = |ui: &UiSnapshot| {
@@ -1144,7 +1185,7 @@ mod tests {
         s.listening_limit.max_minutes = Some(5);
         s.listening_limit.remaining_ms = Some(299_999);
         s.press_seq = 3;
-        let model = UiModel::from_snapshot(&s);
+        let model = UiModel::for_language(&s, Language::Japanese);
         assert_eq!(model.status.key, "listening");
         assert_eq!(model.status.color, "#3b82f6");
         assert_eq!(model.status.headline, s.status.headline_ja);
@@ -1205,7 +1246,7 @@ mod tests {
             LogEntry::warning(1500, "second"),
         ];
         assert_eq!(
-            format_log_text(&entries),
+            log_text(&entries, Language::Japanese),
             "[   0:000] [情報] first\r\n[   1:500] [警告] second"
         );
         assert!(format_log_text(&[]).is_empty());
@@ -1300,6 +1341,60 @@ mod tests {
         assert!(style.contains("--window: #f5f5f7;"));
         // 文字列は textContent で入れる（HTML として解釈させない）。
         assert!(!script.contains("insertAdjacentHTML") && !script.contains("outerHTML"));
+    }
+
+    #[test]
+    fn display_language_changes_words_but_not_controls_or_user_data() {
+        let mut s = snapshot(true);
+        s.tx_cards[0].connected = true;
+        s.tx_cards[0].display_name_is_user_set = true;
+        s.tx_cards[0].display_name = "準備 OK".to_string();
+        s.settings.config_path = r"C:\マイク 1\config.json".to_string();
+        s.skydive_helper = crate::model::SkydiveHelperView::connected(4242);
+        s.last_feedback = Some(PressFeedback::nothing_done(NoActionReason::Paused));
+        let ja = UiModel::for_language(&s, Language::Japanese);
+        for (lang, rx, mic) in [
+            (Language::Japanese, "受信機 接続中", "マイク 1"),
+            (Language::English, "Receiver connected", "Mic 1"),
+        ] {
+            let m = UiModel::for_language(&s, lang);
+            assert_eq!(m.rx.text, rx);
+            assert_eq!(m.tx[0].name, "準備 OK");
+            assert_eq!(m.tx[0].user_name, "準備 OK");
+            assert_eq!(m.settings.config_path, s.settings.config_path);
+            assert_eq!(m.settings.shortcut, ja.settings.shortcut);
+            assert_eq!(m.status.key, ja.status.key);
+            assert_eq!(m.status.next_press_key, ja.status.next_press_key);
+            assert_eq!(m.consent.can_begin, ja.consent.can_begin);
+            assert_eq!(m.log[0].message, "</script>");
+            assert!(m.skydive_helper.detail_ja.contains("4242"));
+            assert_eq!(lang.message("マイク 1"), mic);
+            if lang != Language::Japanese {
+                assert_ne!(m.status.headline, ja.status.headline);
+                assert_ne!(m.status.next_press, ja.status.next_press);
+                let feedback = m.feedback.unwrap();
+                assert_ne!(
+                    feedback.message,
+                    s.last_feedback.as_ref().unwrap().message_ja
+                );
+            }
+            let page = page_for(lang);
+            assert!(page.contains(&format!("<html lang=\"{}\">", lang.tag())));
+            assert!(!page.contains("__I18N__"));
+        }
+    }
+
+    #[test]
+    fn translates_nested_messages_and_preserves_values() {
+        let en = Language::English;
+        let text = en.message("最後に押したとき: 聞き取り停止 → 未確認（Dry-Run）。");
+        assert_eq!(text, "Last press: Stop listening → Unverified (dry run).");
+        let m = UiModel::for_language(&snapshot(true), en);
+        assert!(m.rx.hint.contains("TX detected: 0 / 2"));
+        assert!(m.rx.hint.contains("DJI Mic Mini 2S"));
+        assert!(!m.rx.hint.contains("接続中"));
+        let err = en.message("名前は 32 文字以内にしてください");
+        assert_eq!(err, "Use up to 32 characters for the name.");
     }
 
     #[test]

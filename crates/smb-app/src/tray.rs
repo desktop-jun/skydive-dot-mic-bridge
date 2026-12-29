@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::icon::TrayIcons;
+use crate::locale::Language;
 use crate::model::DashboardSnapshot;
 use crate::shell_state::TrayVisual;
 use crate::APP_TITLE;
@@ -178,8 +179,8 @@ impl TrayIcon {
         }
         let mut data = self.data();
         data.uFlags = NIF_INFO;
-        copy_wide(&mut data.szInfoTitle, title);
-        copy_wide(&mut data.szInfo, body);
+        copy_wide(&mut data.szInfoTitle, &Language::current().message(title));
+        copy_wide(&mut data.szInfo, &Language::current().message(body));
         data.dwInfoFlags = NOTIFY_ICON_INFOTIP_FLAGS(NIIF_WARNING.0);
         // SAFETY: 有効な NOTIFYICONDATAW を渡している。
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
@@ -206,18 +207,13 @@ pub fn show_menu(hwnd: HWND, snapshot: &DashboardSnapshot) -> Option<TrayAction>
     // SAFETY: メニュー生成と表示のみで、Win32 の API 契約を満たしている。
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        append_item(
-            menu,
-            CMD_OPEN,
-            "ダッシュボードを開く / Open dashboard",
-            false,
-        );
+        append_item(menu, CMD_OPEN, "ダッシュボードを開く", false);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if has_stop_warning(snapshot) {
             append_item(
                 menu,
                 CMD_DISMISS_WARNING,
-                "聞き取り停止の警告を確認済みにする / Dismiss warning",
+                "聞き取り停止の警告を確認済みにする",
                 false,
             );
         }
@@ -227,31 +223,21 @@ pub fn show_menu(hwnd: HWND, snapshot: &DashboardSnapshot) -> Option<TrayAction>
             append_item(
                 menu,
                 CMD_TOGGLE_BUTTON_CONTROL,
-                "下ボタンで Skydive を操作 / Control Skydive with the lower button",
+                "下ボタンで Skydive を操作",
                 snapshot.consent.button_control,
             );
         }
         append_item(
             menu,
             CMD_TOGGLE_DRY_RUN,
-            "Dry-Run（読取・意図ログのみ。実操作なし） / Dry-run",
+            "Dry-Run（読取・意図ログのみ。実操作なし）",
             snapshot.dry_run,
         );
-        append_item(
-            menu,
-            CMD_TOGGLE_DIAGNOSTIC_MODE,
-            "診断・ログを開く / Diagnostics",
-            false,
-        );
+        append_item(menu, CMD_TOGGLE_DIAGNOSTIC_MODE, "診断・ログを開く", false);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(
-            menu,
-            CMD_EXPORT_DIAGNOSTICS,
-            "匿名診断レポート保存 / Export diagnostic report",
-            false,
-        );
+        append_item(menu, CMD_EXPORT_DIAGNOSTICS, "匿名診断レポート保存", false);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, CMD_EXIT, "終了 / Exit", false);
+        append_item(menu, CMD_EXIT, "終了", false);
 
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
@@ -301,7 +287,7 @@ unsafe fn append_item(
     label: &str,
     checked: bool,
 ) {
-    let text = wide(label);
+    let text = wide(Language::current().label(label));
     let flags = if checked {
         MENU_ITEM_FLAGS(MF_STRING.0 | MF_CHECKED.0)
     } else {
