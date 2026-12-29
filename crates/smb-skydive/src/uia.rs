@@ -671,6 +671,22 @@ impl StateReport {
             detail: StateDetail::default(),
         }
     }
+
+    /// True when this report classified [`SkydiveState::TaskRunning`] solely
+    /// from a usable stop control while capture is not active, with no
+    /// explicit task title or work label (`None` or `Some(TitleKind::Empty)`).
+    ///
+    /// During launch (`NotRunning` -> launch shortcut), Skydive can briefly
+    /// render a composer or untitled pill stop control before WASAPI capture
+    /// opens. Explicit running tasks carry [`TitleKind::OtherTask`] (redacted
+    /// XAML label, known work status, non-voice title, or pill work indicator)
+    /// and always return `false`.
+    pub fn is_stop_only_task(&self) -> bool {
+        self.state == SkydiveState::TaskRunning
+            && self.detail.stop_via.is_some()
+            && !self.detail.capture.is_active()
+            && matches!(self.detail.task_title, None | Some(TitleKind::Empty))
+    }
 }
 
 struct ReportBuilder {
@@ -3656,5 +3672,138 @@ mod tests {
             why: "the observed state is idle".to_string(),
         };
         assert!(refused.to_string().starts_with("refused to stop listening"));
+    }
+
+    #[test]
+    fn stop_only_task_predicate_matches_only_stop_only_frames_without_task_evidence() {
+        let untitled_pill = |capture: CaptureState| {
+            let mut snap = fixtures::listening();
+            snap.capture = capture;
+            snap.windows[1]
+                .elements
+                .retain(|element| element.automation_id.as_deref() != Some("Title"));
+            snap
+        };
+        let empty_title_pill = |capture: CaptureState| {
+            let mut snap = fixtures::task_running("");
+            snap.capture = capture;
+            snap
+        };
+        let composer_stop = |capture: CaptureState| {
+            let mut snap = fixtures::composer_work_starting();
+            snap.capture = capture;
+            snap
+        };
+        let composer_close = |capture: CaptureState| {
+            let mut snap = fixtures::idle();
+            snap.capture = capture;
+            snap.windows[0]
+                .elements
+                .retain(|element| element.automation_id.as_deref() != Some("Mic"));
+            snap.windows[0]
+                .elements
+                .push(UiElementSnapshot::from_raw(RawElement {
+                    name: COMPOSER_CLOSE_NAME.to_string(),
+                    automation_id: "Close".to_string(),
+                    class_name: "Button".to_string(),
+                    framework_id: XAML_FRAMEWORK_ID.to_string(),
+                    control_type: 50000,
+                    is_enabled: Some(true),
+                    is_offscreen: Some(false),
+                    is_invokable: Some(true),
+                }));
+            snap
+        };
+        let composer_mic_stop =
+            |capture: CaptureState| fixtures::composer_voice("Stop Skydive", capture);
+
+        for capture in [
+            CaptureState::Inactive,
+            CaptureState::NoSession,
+            CaptureState::Unknown,
+        ] {
+            for (label, snap) in [
+                ("untitled pill", untitled_pill(capture)),
+                ("empty title pill", empty_title_pill(capture)),
+                ("composer Stop", composer_stop(capture)),
+                ("composer Close", composer_close(capture)),
+                ("composer Mic Stop Skydive", composer_mic_stop(capture)),
+            ] {
+                let report = evaluate_snapshot(&snap);
+                assert_eq!(
+                    report.state,
+                    SkydiveState::TaskRunning,
+                    "{label} ({capture}) must still classify as TaskRunning"
+                );
+                assert!(
+                    report.is_stop_only_task(),
+                    "{label} ({capture}) must be flagged as stop-only TaskRunning"
+                );
+                assert!(
+                    plan_invoke(&snap, InvokeAction::StopTask).is_ok(),
+                    "{label} ({capture}) must keep StopTask invokable"
+                );
+            }
+        }
+
+        // Explicit running tasks (TitleKind::OtherTask) must NEVER be treated
+        // as stop-only, regardless of capture state.
+        let mut reasoning_pill = untitled_pill(CaptureState::Inactive);
+        reasoning_pill.windows[1]
+            .elements
+            .push(UiElementSnapshot::from_raw(RawElement {
+                name: PILL_WORK_LABEL.to_string(),
+                automation_id: String::new(),
+                class_name: "TextBlock".to_string(),
+                framework_id: XAML_FRAMEWORK_ID.to_string(),
+                control_type: 50020,
+                is_enabled: Some(true),
+                is_offscreen: Some(false),
+                is_invokable: Some(false),
+            }));
+        let mut composer_with_work_pill = fixtures::composer_work_starting();
+        let mut work_pill = fixtures::task_running_without_title(SECRET_TITLE)
+            .windows
+            .into_iter()
+            .find(|window| window.kind == WindowKind::Task)
+            .expect("task pill");
+        work_pill
+            .elements
+            .retain(|element| element.automation_id.as_deref() != Some("Stop"));
+        composer_with_work_pill.windows.push(work_pill);
+
+        for (label, snap) in [
+            (
+                "redacted pill",
+                fixtures::task_running_without_title(SECRET_TITLE),
+            ),
+            ("reasoning pill", reasoning_pill),
+            ("explicit title pill", fixtures::task_running(SECRET_TITLE)),
+            ("composer Stop + work pill", composer_with_work_pill),
+        ] {
+            let report = evaluate_snapshot(&snap);
+            assert_eq!(report.state, SkydiveState::TaskRunning, "{label}");
+            assert_eq!(
+                report.detail.task_title,
+                Some(TitleKind::OtherTask),
+                "{label}"
+            );
+            assert!(
+                !report.is_stop_only_task(),
+                "{label} carries explicit task evidence and must not be stop-only"
+            );
+        }
+
+        // Non-task states never match is_stop_only_task.
+        for snap in [
+            UiSnapshot::not_running(),
+            fixtures::idle(),
+            fixtures::listening(),
+            fixtures::composer_voice("Cancel voice connection", CaptureState::Inactive),
+            fixtures::composer_voice("Starting voice…", CaptureState::Inactive),
+            fixtures::blocked_by_integrity(false, CaptureState::Inactive),
+        ] {
+            assert!(!evaluate_snapshot(&snap).is_stop_only_task());
+        }
     }
 }

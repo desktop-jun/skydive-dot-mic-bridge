@@ -189,6 +189,9 @@ pub struct SkydiveController<U: SkydiveUiBackend, S: ShortcutSender> {
     launch_settle: SettlePolicy,
     log: Vec<IntentRecord>,
     last_observation: RefCell<Option<StateReport>>,
+    /// The actual `Listening` report observed when the most recent
+    /// launch-shortcut `start_listening` confirmed.
+    confirmed_launch_listening: Option<StateReport>,
 }
 
 impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
@@ -212,6 +215,7 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
             launch_settle: SettlePolicy::listening_start(),
             log: Vec::new(),
             last_observation: RefCell::new(None),
+            confirmed_launch_listening: None,
         }
     }
 
@@ -340,6 +344,12 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
         self.last_observation.borrow().clone()
     }
 
+    /// Take the `Listening` report observed when the most recent
+    /// launch-shortcut `start_listening` confirmed, if any.
+    pub fn take_confirmed_launch_listening(&mut self) -> Option<StateReport> {
+        self.confirmed_launch_listening.take()
+    }
+
     /// Read the UI until `settled` accepts the observed state or the policy's
     /// time is used up, and return the last report. Read-only: nothing is
     /// invoked while waiting, and an unreadable (`Unknown`) state in between
@@ -448,6 +458,7 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
         shortcut: Option<String>,
         result: TargetResult,
     ) -> TargetResult {
+        self.confirmed_launch_listening = None;
         self.log.push(IntentRecord {
             action,
             state_before,
@@ -471,11 +482,15 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
             ));
             return self.record("start_listening", state_before, true, shortcut, result);
         }
+        let mut confirmed_launch = None;
         let result = match self.uia.start_listening() {
             Ok(()) => {
                 let after =
                     self.observe_until(self.start_settle, |state| state == SkydiveState::Listening);
                 if after.state == SkydiveState::Listening {
+                    if shortcut.is_some() {
+                        confirmed_launch = Some(after);
+                    }
                     TargetResult::Confirmed
                 } else {
                     TargetResult::Unconfirmed(format!(
@@ -490,7 +505,9 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
                 TargetResult::Rejected(format!("could not invoke '{}': {error}", element.name()))
             }
         };
-        self.record("start_listening", state_before, false, shortcut, result)
+        let result = self.record("start_listening", state_before, false, shortcut, result);
+        self.confirmed_launch_listening = confirmed_launch;
+        result
     }
 
     fn launch_and_start(&mut self) -> TargetResult {
@@ -516,14 +533,16 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
             return self.record("start_listening", state_before, false, shortcut, result);
         }
         // The window needs a moment to appear. Wait (read-only) until the
-        // state is one a decision can be made from.
-        let after = self.observe_until(self.launch_settle, |state| {
+        // state is one a decision can be made from. A stop-only TaskRunning
+        // frame (Stop/Close visible before WASAPI capture opens, with no
+        // explicit task title or work label) can appear transiently while the
+        // launch shortcut is opening voice listening, so keep waiting for it
+        // to settle instead of aborting early.
+        let after = self.observe_until_report(self.launch_settle, |report| {
             matches!(
-                state,
-                SkydiveState::IdleNotListening
-                    | SkydiveState::Listening
-                    | SkydiveState::TaskRunning
-            )
+                report.state,
+                SkydiveState::IdleNotListening | SkydiveState::Listening
+            ) || (report.state == SkydiveState::TaskRunning && !report.is_stop_only_task())
         });
         if after.state == SkydiveState::IdleNotListening {
             return self.invoke_start(after.state, shortcut);
@@ -531,13 +550,15 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
         if after.state == SkydiveState::Listening {
             // The shortcut itself opened Skydive already listening: the goal
             // is reached and observed, so nothing more is invoked.
-            return self.record(
+            let result = self.record(
                 "start_listening",
                 state_before,
                 false,
                 shortcut,
                 TargetResult::Confirmed,
             );
+            self.confirmed_launch_listening = Some(after);
+            return result;
         }
         let result = TargetResult::Unconfirmed(format!(
             "launch shortcut {spec} sent, but Skydive is now {} ({}); retry when the window is idle",
@@ -1999,5 +2020,267 @@ mod tests {
         assert!(matches!(event, GuardEvent::NoOp { .. }));
         assert!(ui.calls().is_empty());
         assert_eq!(controller.state(), SkydiveState::Listening);
+    }
+
+    struct ScriptedLaunchUi {
+        queue: Rc<RefCell<std::collections::VecDeque<UiSnapshot>>>,
+        fallback: Rc<RefCell<UiSnapshot>>,
+        start_after: Rc<RefCell<Option<Vec<UiSnapshot>>>>,
+        calls: Rc<RefCell<Vec<&'static str>>>,
+        snapshots: Rc<RefCell<usize>>,
+    }
+
+    impl ScriptedLaunchUi {
+        fn new(initial: UiSnapshot) -> Self {
+            Self {
+                queue: Rc::new(RefCell::new(std::collections::VecDeque::new())),
+                fallback: Rc::new(RefCell::new(initial)),
+                start_after: Rc::new(RefCell::new(None)),
+                calls: Rc::new(RefCell::new(Vec::new())),
+                snapshots: Rc::new(RefCell::new(0)),
+            }
+        }
+
+        fn enqueue(&self, frames: Vec<UiSnapshot>) {
+            let mut queue = self.queue.borrow_mut();
+            queue.clear();
+            for frame in frames {
+                queue.push_back(frame);
+            }
+        }
+
+        fn on_start_listening(&self, frames: Vec<UiSnapshot>) {
+            *self.start_after.borrow_mut() = Some(frames);
+        }
+
+        fn calls(&self) -> Vec<&'static str> {
+            self.calls.borrow().clone()
+        }
+
+        fn snapshots(&self) -> usize {
+            *self.snapshots.borrow()
+        }
+    }
+
+    impl SkydiveUiBackend for ScriptedLaunchUi {
+        fn snapshot(&self) -> Result<UiSnapshot, UiError> {
+            *self.snapshots.borrow_mut() += 1;
+            if let Some(next) = self.queue.borrow_mut().pop_front() {
+                *self.fallback.borrow_mut() = next.clone();
+                return Ok(next);
+            }
+            Ok(self.fallback.borrow().clone())
+        }
+
+        fn start_listening(&self) -> Result<(), UiError> {
+            self.calls.borrow_mut().push("start_listening");
+            if let Some(frames) = self.start_after.borrow_mut().take() {
+                self.enqueue(frames);
+            }
+            Ok(())
+        }
+
+        fn stop_listening(&self) -> Result<(), UiError> {
+            self.calls.borrow_mut().push("stop_listening");
+            Ok(())
+        }
+
+        fn stop_task(&self) -> Result<(), UiError> {
+            self.calls.borrow_mut().push("stop_task");
+            Ok(())
+        }
+
+        fn stop_composer(&self) -> Result<(), UiError> {
+            self.calls.borrow_mut().push("stop_composer");
+            Ok(())
+        }
+    }
+
+    struct CallbackSender {
+        sent: Rc<RefCell<Vec<String>>>,
+        on_send: Box<dyn FnMut()>,
+    }
+
+    impl CallbackSender {
+        fn new(on_send: impl FnMut() + 'static) -> (Self, Rc<RefCell<Vec<String>>>) {
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            (
+                Self {
+                    sent: Rc::clone(&sent),
+                    on_send: Box::new(on_send),
+                },
+                sent,
+            )
+        }
+    }
+
+    impl ShortcutSender for CallbackSender {
+        fn send(&mut self, spec: &ShortcutSpec) -> Result<(), ShortcutError> {
+            self.sent.borrow_mut().push(spec.canonical_string());
+            (self.on_send)();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn launch_shortcut_waits_past_all_stop_only_task_frames_until_listening() {
+        let mut untitled_pill = fixtures::listening();
+        untitled_pill.capture = crate::CaptureState::Inactive;
+        untitled_pill.windows[1]
+            .elements
+            .retain(|element| element.automation_id.as_deref() != Some("Title"));
+        let empty_pill = fixtures::task_running("");
+        let composer_stop = fixtures::composer_work_starting();
+        let mut composer_close = fixtures::idle();
+        composer_close.windows[0]
+            .elements
+            .retain(|element| element.automation_id.as_deref() != Some("Mic"));
+        composer_close.windows[0]
+            .elements
+            .push(crate::uia::UiElementSnapshot::from_raw(
+                crate::uia::RawElement {
+                    name: "Stop and hide composer".to_string(),
+                    automation_id: "Close".to_string(),
+                    class_name: "Button".to_string(),
+                    framework_id: "XAML".to_string(),
+                    control_type: 50000,
+                    is_enabled: Some(true),
+                    is_offscreen: Some(false),
+                    is_invokable: Some(true),
+                },
+            ));
+        let composer_mic = fixtures::composer_voice("Stop Skydive", crate::CaptureState::Inactive);
+
+        for (label, transient) in [
+            ("untitled pill", untitled_pill),
+            ("empty pill", empty_pill),
+            ("composer Stop", composer_stop),
+            ("composer Close", composer_close),
+            ("composer Mic Stop Skydive", composer_mic),
+        ] {
+            let ui = ScriptedLaunchUi::new(UiSnapshot::not_running());
+            let ui_queue = Rc::clone(&ui.queue);
+            let transient_clone = transient.clone();
+            let (sender, sent) = CallbackSender::new(move || {
+                let mut q = ui_queue.borrow_mut();
+                q.push_back(transient_clone.clone());
+                q.push_back(fixtures::listening());
+            });
+            let spec = ShortcutSpec::parse("Ctrl+Shift+Space").expect("valid");
+            let mut controller = SkydiveController::new(ui, sender, ExecutionMode::Live)
+                .with_settle_policy(
+                    SettlePolicy::new(Duration::from_millis(10), Duration::from_millis(40))
+                        .with_sleeper(|_| {}),
+                )
+                .with_launch_shortcut(Some(spec));
+            let result = controller.start_listening();
+            assert_eq!(result, TargetResult::Confirmed, "{label}");
+            assert_eq!(sent.borrow().len(), 1, "{label}: shortcut sent once");
+            assert!(
+                controller.ui().calls().is_empty(),
+                "{label}: no Mic invoke when shortcut already reached Listening"
+            );
+            let confirmed = controller
+                .take_confirmed_launch_listening()
+                .expect("confirmed launch listening report");
+            assert_eq!(confirmed.state, SkydiveState::Listening, "{label}");
+            assert!(
+                controller.take_confirmed_launch_listening().is_none(),
+                "{label}: take is single-use"
+            );
+        }
+    }
+
+    #[test]
+    fn launch_shortcut_waits_past_stop_only_frame_then_invokes_mic_once_when_idle() {
+        let ui = ScriptedLaunchUi::new(UiSnapshot::not_running());
+        ui.on_start_listening(vec![fixtures::listening()]);
+        let ui_queue = Rc::clone(&ui.queue);
+        let (sender, sent) = CallbackSender::new(move || {
+            let mut q = ui_queue.borrow_mut();
+            q.push_back(fixtures::composer_work_starting());
+            q.push_back(fixtures::idle());
+        });
+        let spec = ShortcutSpec::parse("Ctrl+Shift+Space").expect("valid");
+        let mut controller = SkydiveController::new(ui, sender, ExecutionMode::Live)
+            .with_settle_policy(
+                SettlePolicy::new(Duration::from_millis(10), Duration::from_millis(40))
+                    .with_sleeper(|_| {}),
+            )
+            .with_launch_shortcut(Some(spec));
+
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        assert_eq!(sent.borrow().len(), 1);
+        assert_eq!(controller.ui().calls(), vec!["start_listening"]);
+        assert_eq!(
+            controller.intent_log().last().map(|r| r.state_before),
+            Some(SkydiveState::IdleNotListening)
+        );
+        let confirmed = controller
+            .take_confirmed_launch_listening()
+            .expect("confirmed launch listening via Idle->Mic");
+        assert_eq!(confirmed.state, SkydiveState::Listening);
+    }
+
+    #[test]
+    fn launch_shortcut_stops_immediately_on_explicit_running_task_without_invoking() {
+        let ui = ScriptedLaunchUi::new(UiSnapshot::not_running());
+        let ui_queue = Rc::clone(&ui.queue);
+        let (sender, sent) = CallbackSender::new(move || {
+            let mut q = ui_queue.borrow_mut();
+            q.push_back(fixtures::task_running_without_title("secret task"));
+            // Should never be reached because explicit TaskRunning stops waiting immediately.
+            q.push_back(fixtures::listening());
+        });
+        let spec = ShortcutSpec::parse("Ctrl+Shift+Space").expect("valid");
+        let mut controller = SkydiveController::new(ui, sender, ExecutionMode::Live)
+            .with_settle_policy(
+                SettlePolicy::new(Duration::from_millis(10), Duration::from_millis(40))
+                    .with_sleeper(|_| {}),
+            )
+            .with_launch_shortcut(Some(spec));
+
+        let result = controller.start_listening();
+        assert!(
+            matches!(result, TargetResult::Unconfirmed(ref why) if why.contains("TaskRunning"))
+        );
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(controller.ui().calls().is_empty());
+        // 1 initial NotRunning read + 1 explicit TaskRunning read (stopped immediately).
+        assert_eq!(controller.ui().snapshots(), 2);
+        assert!(controller.take_confirmed_launch_listening().is_none());
+    }
+
+    #[test]
+    fn launch_shortcut_times_out_unconfirmed_when_stop_only_frame_never_settles() {
+        let ui = ScriptedLaunchUi::new(UiSnapshot::not_running());
+        let ui_queue = Rc::clone(&ui.queue);
+        let (sender, sent) = CallbackSender::new(move || {
+            let mut q = ui_queue.borrow_mut();
+            q.push_back(fixtures::composer_work_starting());
+        });
+        let spec = ShortcutSpec::parse("Ctrl+Shift+Space").expect("valid");
+        let mut controller = SkydiveController::new(ui, sender, ExecutionMode::Live)
+            .with_settle_policy(
+                SettlePolicy::new(Duration::from_millis(10), Duration::from_millis(20))
+                    .with_sleeper(|_| {}),
+            )
+            .with_launch_shortcut(Some(spec));
+
+        let result = controller.start_listening();
+        assert!(
+            matches!(result, TargetResult::Unconfirmed(ref why) if why.contains("TaskRunning"))
+        );
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(controller.ui().calls().is_empty());
+        assert!(controller.take_confirmed_launch_listening().is_none());
+    }
+
+    #[test]
+    fn direct_idle_start_does_not_arm_confirmed_launch_listening() {
+        let ui = MockUi::new(SkydiveState::IdleNotListening);
+        let mut controller = immediate_controller(ui, MockSender::default(), ExecutionMode::Live);
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        assert!(controller.take_confirmed_launch_listening().is_none());
     }
 }

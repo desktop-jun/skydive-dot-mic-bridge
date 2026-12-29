@@ -94,6 +94,11 @@ pub trait RuntimeTarget: ActionTarget {
     fn last_observation(&self) -> Option<StateReport> {
         None
     }
+    /// 直近の起動ショートカット経由 `start_listening` が `Confirmed` に
+    /// なったときに実際に確認した `Listening` レポートを 1 回だけ取り出す。
+    fn take_confirmed_launch_listening(&mut self) -> Option<StateReport> {
+        None
+    }
     /// 意図ログ全体への参照。
     fn intent_log_records(&self) -> &[IntentRecord];
     /// Skydive 起動ショートカット設定を反映する。
@@ -258,6 +263,10 @@ impl<U: SkydiveUiBackend + HelperControl, S: ShortcutSender> RuntimeTarget
 
     fn last_observation(&self) -> Option<StateReport> {
         SkydiveController::last_observation(self)
+    }
+
+    fn take_confirmed_launch_listening(&mut self) -> Option<StateReport> {
+        SkydiveController::take_confirmed_launch_listening(self)
     }
 
     fn intent_log_records(&self) -> &[IntentRecord] {
@@ -614,6 +623,10 @@ pub struct RuntimeWorker<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe
     /// 切り替わりの途中、表示に保っている直前の確定状態と、判定できなくなった時刻。
     /// [`TRANSITION_GRACE_MS`] を過ぎたら使わない（表示専用。判定には使わない）。
     held_display: Option<(StateReport, u64)>,
+    /// 起動ショートカット経由で聞き取り開始を確認した直後だけの表示保護。
+    /// 停止ボタンしか根拠がない一時的な作業判定と、それに続く非 UIPI `Unknown`
+    /// だけを確認済み `Listening` の表示で覆う（表示専用。判定・Guard には使わない）。
+    launch_display_hold: Option<LaunchDisplayHold>,
     /// 表示の猶予を測る時計（起動からの ms。周回と読み取りのたびに進む）。
     display_clock_ms: u64,
     /// 実機ライブアダプタと共有する DJI 音量＋抑止ゲート（モック・自己チェックは `None`）。
@@ -633,6 +646,20 @@ pub struct RuntimeWorker<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe
     helper_phase: HelperPhase,
     /// 直近のヘルパー有効化の結果メッセージ（未接続時に案内として表示する）。
     helper_notice: Option<String>,
+}
+
+/// 起動ショートカット経由の聞き取り開始が確認された直後だけの表示保護状態。
+///
+/// 表示専用であり、観測値（`skydive_report`）・Listen-Guard・次の押下判定には
+/// 一切影響しない。期限（`until_ms`）は固定で延長しない。
+struct LaunchDisplayHold {
+    /// 起動確認時に実際に観測した `Listening` レポート。
+    report: StateReport,
+    /// この表示保護を打ち切る時刻（起動からの ms、延長しない）。
+    until_ms: u64,
+    /// 弱判定や非 UIPI `Unknown` を表示保護している間、軽量信号が変わらなくても
+    /// 落ち着きを確認するための次の再読時刻（起動からの ms）。
+    next_reread_ms: Option<u64>,
 }
 
 /// Skydive 操作ヘルパーの有効化処理の段階。
@@ -695,6 +722,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
             skydive_reads: 0,
             transition: None,
             held_display: None,
+            launch_display_hold: None,
             display_clock_ms: 0,
             volume_gate,
             last_volume_stats: VolumeSuppressionStats::default(),
@@ -833,13 +861,30 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         &self.skydive_report
     }
 
+    fn is_launch_hold_shielded(report: &StateReport) -> bool {
+        report.is_stop_only_task()
+            || (report.state == smb_core::target::SkydiveState::Unknown
+                && !report.detail.uipi_blocked)
+    }
+
+    fn launch_hold_is_shielding(&self) -> bool {
+        Self::is_launch_hold_shielded(&self.skydive_report)
+    }
+
     /// 画面に出す Skydive の状態。
     ///
     /// 確定していた状態の直後に、権限の問題ではない「判定できない」が来た場合は、
     /// [`TRANSITION_GRACE_MS`] の間だけ直前の確定状態を出し続ける（切り替わりの
-    /// 一瞬で表示が点滅しないように）。それ以外は読み取った状態そのもの。
-    /// 操作の判定はここを通らない。
+    /// 一瞬で表示が点滅しないように）。また、起動ショートカット経由で聞き取り開始を
+    /// 確認した直後の [`TRANSITION_GRACE_MS`] 間に限り、停止ボタンしか根拠がない
+    /// 一時的な作業判定やそれに続く非 UIPI `Unknown` も確認済み `Listening` で覆う。
+    /// それ以外は読み取った状態そのもの。操作の判定はここを通らない。
     fn displayed_skydive(&self) -> &StateReport {
+        if let Some(hold) = &self.launch_display_hold {
+            if self.display_clock_ms < hold.until_ms && self.launch_hold_is_shielding() {
+                return &hold.report;
+            }
+        }
         match &self.held_display {
             Some((held, since))
                 if self.display_clock_ms.saturating_sub(*since) < TRANSITION_GRACE_MS =>
@@ -1013,12 +1058,45 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         // 猶予なし（そのまま表示する）。
         self.display_clock_ms = self.display_clock_ms.max(now_ms);
         let unknown = self.skydive_report.state == smb_core::target::SkydiveState::Unknown;
-        if !unknown || self.skydive_report.detail.uipi_blocked {
-            self.held_display = None;
-        } else if self.held_display.is_none()
-            && previous.state != smb_core::target::SkydiveState::Unknown
-        {
-            self.held_display = Some((previous, self.display_clock_ms));
+
+        let mut handled_by_launch_hold = false;
+        if let Some(hold) = &mut self.launch_display_hold {
+            if self.display_clock_ms >= hold.until_ms {
+                self.launch_display_hold = None;
+            } else if Self::is_launch_hold_shielded(&self.skydive_report) {
+                // 起動直後の弱い作業判定（停止ボタンのみ）や、それに続く非 UIPI
+                // Unknown は表示だけ確認済み Listening に保つ。期限は延長しない。
+                let next = self
+                    .display_clock_ms
+                    .saturating_add(TRANSITION_REREAD_INTERVAL_MS)
+                    .min(hold.until_ms);
+                hold.next_reread_ms = Some(next);
+                self.held_display = None;
+                handled_by_launch_hold = true;
+            } else if self.skydive_report.state == smb_core::target::SkydiveState::Listening {
+                // 実状態が Listening に落ち着いている間は追加再読を行わない。
+                // 同じ 2.5 秒窓の途中で一時的に弱判定へ揺れた場合だけ再保護できるよう
+                // 固定期限の枠は残す（期限切れ時の追加再読もしない）。
+                hold.report = self.skydive_report.clone();
+                hold.next_reread_ms = None;
+                self.held_display = None;
+                handled_by_launch_hold = true;
+            } else {
+                // 明示作業（OtherTask）・Idle/NotRunning（Off）・UIPI ブロックは
+                // 即座に表示保護を解除して実状態を表示する。
+                self.launch_display_hold = None;
+            }
+        }
+
+        if !handled_by_launch_hold {
+            if !unknown || self.skydive_report.detail.uipi_blocked {
+                self.held_display = None;
+            } else if self.held_display.is_none()
+                && previous.state != smb_core::target::SkydiveState::Unknown
+                && !previous.is_stop_only_task()
+            {
+                self.held_display = Some((previous, self.display_clock_ms));
+            }
         }
         self.skydive_reads = self.skydive_reads.saturating_add(1);
         self.last_observe_ms = Some(now_ms);
@@ -1056,6 +1134,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
     ///
     /// 軽量信号を持たない対象（テスト用のモック等）は、従来どおりこの間隔で状態を読む。
     fn observe_skydive(&mut self, now_ms: u64) {
+        let now_ms = now_ms.max(self.display_clock_ms);
         if self.observe_due(now_ms) {
             match self.engine.target().light_signal() {
                 Some(signal) => {
@@ -1083,6 +1162,17 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         }
         if self.observe_schedule.take_due(now_ms) {
             self.refresh_skydive_at(now_ms);
+        }
+        if let Some(hold) = &self.launch_display_hold {
+            if now_ms >= hold.until_ms {
+                let needs_final_read = self.launch_hold_is_shielding();
+                self.launch_display_hold = None;
+                if needs_final_read {
+                    self.refresh_skydive_at(now_ms);
+                }
+            } else if hold.next_reread_ms.is_some_and(|next| now_ms >= next) {
+                self.refresh_skydive_at(now_ms);
+            }
         }
         if let Some((until, next)) = self.transition {
             if now_ms >= until {
@@ -1685,6 +1775,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 self.process_events(events);
             }
             RuntimeCommand::PowerResume => {
+                self.launch_display_hold = None;
                 self.push_log(
                     false,
                     "スリープ復帰を検知しました。Listen-Guard に安全通知します（アプリ所有の聞き取りのみ停止試行）",
@@ -1768,6 +1859,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 self.persist_config();
             }
             RuntimeCommand::RefreshSkydive => {
+                self.launch_display_hold = None;
                 self.refresh_skydive_now();
             }
             RuntimeCommand::EnableSkydiveHelper => {
@@ -1813,6 +1905,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 self.refresh_skydive_now();
             }
             RuntimeCommand::DisableSkydiveHelper => {
+                self.launch_display_hold = None;
                 self.engine.target_mut().disable_helper();
                 self.helper_notice = None;
                 self.push_log(
@@ -1980,6 +2073,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
             self.persist_config();
         }
         if let Some(reason) = skipped_observation {
+            self.launch_display_hold = None;
             let now = self.now_ms().max(self.display_clock_ms);
             let report = self
                 .engine
@@ -2082,8 +2176,9 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         if records.is_empty() {
             return;
         }
+        let confirmed_launch = self.engine.target_mut().take_confirmed_launch_listening();
         self.intents_seen += records.len();
-        for record in records {
+        for record in &records {
             let view = ActionResultView {
                 action: record.action,
                 state_before: record.state_before,
@@ -2097,7 +2192,33 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
             self.last_result = Some(view);
             self.push_log(warning, summary);
         }
-        self.refresh_skydive_at(now_ms);
+        let arm_launch_hold = records.last().and_then(|last| {
+            if last.action == "start_listening"
+                && !last.dry_run
+                && last.shortcut.is_some()
+                && matches!(last.result, TargetResult::Confirmed)
+            {
+                confirmed_launch
+                    .filter(|report| report.state == smb_core::target::SkydiveState::Listening)
+            } else {
+                None
+            }
+        });
+        let refresh_now = if let Some(report) = arm_launch_hold {
+            let hold_start = now_ms.max(self.now_ms()).max(self.display_clock_ms);
+            self.display_clock_ms = hold_start;
+            self.held_display = None;
+            self.launch_display_hold = Some(LaunchDisplayHold {
+                report,
+                until_ms: hold_start.saturating_add(TRANSITION_GRACE_MS),
+                next_reread_ms: None,
+            });
+            hold_start
+        } else {
+            self.launch_display_hold = None;
+            now_ms
+        };
+        self.refresh_skydive_at(refresh_now);
     }
 }
 
@@ -2413,6 +2534,10 @@ mod tests {
         light: bool,
         /// 画面（スナップショット）を読まれた回数。
         snapshots: usize,
+        /// スクリプトされたスナップショット列（空でなければ先頭から返す）。
+        scripted: std::collections::VecDeque<smb_skydive::UiSnapshot>,
+        /// スクリプトが空のときに返すカスタムスナップショット（`None` なら `state` を使う）。
+        custom: Option<smb_skydive::UiSnapshot>,
     }
 
     impl MockUiState {
@@ -2421,6 +2546,9 @@ mod tests {
             use smb_skydive::uia::fixtures;
             if self.uipi_blocked {
                 return fixtures::blocked_by_integrity(true, smb_skydive::CaptureState::Active);
+            }
+            if let Some(custom) = &self.custom {
+                return custom.clone();
             }
             match self.state {
                 UiState::NotRunning => smb_skydive::UiSnapshot::not_running(),
@@ -2456,8 +2584,21 @@ mod tests {
                     start_lands_in: UiState::Listening,
                     light: false,
                     snapshots: 0,
+                    scripted: std::collections::VecDeque::new(),
+                    custom: None,
                 })),
             }
+        }
+
+        fn push_scripted(&self, frames: Vec<smb_skydive::UiSnapshot>) {
+            let mut inner = self.inner.lock().unwrap();
+            for frame in frames {
+                inner.scripted.push_back(frame);
+            }
+        }
+
+        fn set_custom(&self, snapshot: Option<smb_skydive::UiSnapshot>) {
+            self.inner.lock().unwrap().custom = snapshot;
         }
 
         /// テスト用: 実機用バックエンドと同じく軽量信号を返すようにする。
@@ -2523,6 +2664,10 @@ mod tests {
         fn snapshot(&self) -> Result<smb_skydive::UiSnapshot, smb_skydive::UiError> {
             let mut inner = self.inner.lock().unwrap();
             inner.snapshots += 1;
+            if let Some(next) = inner.scripted.pop_front() {
+                inner.custom = Some(next.clone());
+                return Ok(next);
+            }
             Ok(inner.current())
         }
 
@@ -2536,7 +2681,10 @@ mod tests {
         fn start_listening(&self) -> Result<(), smb_skydive::UiError> {
             let mut inner = self.inner.lock().unwrap();
             inner.calls.push("start");
-            inner.state = inner.start_lands_in;
+            if inner.scripted.is_empty() {
+                inner.custom = None;
+                inner.state = inner.start_lands_in;
+            }
             Ok(())
         }
 
@@ -2562,6 +2710,8 @@ mod tests {
             let mut inner = self.inner.lock().unwrap();
             inner.calls.push("stop_composer");
             if inner.stop_effect && inner.stop_task_effect {
+                inner.custom = None;
+                inner.scripted.clear();
                 inner.state = UiState::Idle;
             }
             Ok(())
@@ -2570,19 +2720,35 @@ mod tests {
 
     struct MockSender {
         sent: Arc<Mutex<Vec<String>>>,
+        on_send: Option<Box<dyn FnMut() + Send>>,
     }
 
     impl MockSender {
         fn new() -> Self {
             Self {
                 sent: Arc::new(Mutex::new(Vec::new())),
+                on_send: None,
             }
+        }
+
+        fn with_on_send(on_send: impl FnMut() + Send + 'static) -> (Self, Arc<Mutex<Vec<String>>>) {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    sent: Arc::clone(&sent),
+                    on_send: Some(Box::new(on_send)),
+                },
+                sent,
+            )
         }
     }
 
     impl ShortcutSender for MockSender {
         fn send(&mut self, spec: &ShortcutSpec) -> Result<(), smb_skydive::ShortcutError> {
             self.sent.lock().unwrap().push(spec.canonical_string());
+            if let Some(cb) = &mut self.on_send {
+                cb();
+            }
             Ok(())
         }
     }
@@ -4986,5 +5152,419 @@ mod tests {
         assert!(!worker.engine().config().smart_single_press);
         assert!(worker.engine().config().suppress_dji_volume_up);
         assert!(!worker.volume_hook_active());
+    }
+
+    #[test]
+    fn launch_shortcut_shields_weak_stop_only_and_unknown_frames_with_zero_purple_and_zero_idle_reads(
+    ) {
+        use smb_core::status::BridgeVisualState;
+        use smb_skydive::uia::fixtures;
+        use smb_skydive::CaptureState;
+
+        let dir = TempDir::new("launch-shield-clean");
+        let ui = MockUi::idle();
+        ui.set_state(UiState::NotRunning);
+        ui.enable_light_signal();
+
+        let ui_for_send = ui.clone();
+        let (sender, sent) = MockSender::with_on_send(move || {
+            // 1. launch_and_start confirms Listening via "Cancel voice connection"
+            // 2. collect_intents_at immediate re-read sees weak ComposerStop (Inactive)
+            // 3. +1000ms finite re-read (same LightSignal!) sees non-UIPI Unknown ("Starting voice…", Inactive)
+            // 4. +2000ms finite re-read settles to real Listening (Active)
+            ui_for_send.push_scripted(vec![
+                fixtures::composer_voice("Cancel voice connection", CaptureState::Inactive),
+                fixtures::composer_work_starting(),
+                fixtures::composer_voice("Starting voice…", CaptureState::Inactive),
+                fixtures::listening(),
+            ]);
+        });
+
+        let config = AppConfig {
+            skydive_launch_shortcut: Some("Ctrl+Shift+Space".to_string()),
+            ..AppConfig::default()
+        };
+        let mut worker = worker_with(ui.clone(), sender, config, dir.config_path());
+        listening_setup(&mut worker);
+
+        let mut now = 100_000u64;
+        for _ in 0..10 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+        }
+        assert_eq!(worker.observed_skydive().state, SkydiveState::NotRunning);
+
+        let shared: SharedSnapshot = Arc::new(Mutex::new(worker.snapshot()));
+        let mut publisher = SnapshotPublisher::default();
+        let mut shown: Vec<BridgeVisualState> = Vec::new();
+        publisher.publish_if_changed(&worker, &shared, &None);
+
+        // Press lower button once from NotRunning.
+        worker
+            .engine_mut()
+            .adapter_mut()
+            .push_event(AdapterEvent::Button(lower_short("rx-1", TxSlot::Tx1, now)));
+        now += WORKER_TICK_INTERVAL_MS;
+        worker.tick_at(now);
+        if publisher.publish_if_changed(&worker, &shared, &None) {
+            shown.push(shared.lock().unwrap().status.state);
+        }
+
+        // Raw observation saw the weak stop-only TaskRunning, yet published display is Listening.
+        assert_eq!(worker.observed_skydive().state, SkydiveState::TaskRunning);
+        assert!(worker.observed_skydive().is_stop_only_task());
+        assert_eq!(worker.snapshot().status.state, BridgeVisualState::Listening);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(ui.calls().is_empty());
+
+        let mut saw_raw_unknown = false;
+        let mut settled_at = None;
+        for _ in 0..20 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+            if publisher.publish_if_changed(&worker, &shared, &None) {
+                shown.push(shared.lock().unwrap().status.state);
+            }
+            if worker.observed_skydive().state == SkydiveState::Unknown {
+                saw_raw_unknown = true;
+            }
+            if settled_at.is_none() && worker.observed_skydive().state == SkydiveState::Listening {
+                settled_at = Some(now);
+            }
+        }
+        assert!(
+            saw_raw_unknown,
+            "must have observed intermediate raw Unknown"
+        );
+        assert!(settled_at.is_some(), "must settle to Listening");
+
+        // Zero purple, zero orange, zero warnings across ALL published frames.
+        assert!(
+            !shown.contains(&BridgeVisualState::TaskRunning),
+            "published frames must never flash TaskRunning: {shown:?}"
+        );
+        assert!(
+            !shown.contains(&BridgeVisualState::NeedsAttention),
+            "published frames must never flash NeedsAttention: {shown:?}"
+        );
+        assert_eq!(worker.snapshot().status.state, BridgeVisualState::Listening);
+        assert!(
+            !worker
+                .snapshot()
+                .log
+                .iter()
+                .any(|entry| entry.level == crate::model::LogLevel::Warning),
+            "no warning logs should be emitted"
+        );
+
+        // After settling (including crossing the 2.5s launch hold deadline),
+        // zero additional UIA reads happen while LightSignal stays unchanged.
+        // Wait for ObserveSchedule's confirm read from the Active capture change first.
+        for _ in 0..10 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+        }
+        let reads_after_settle = worker.skydive_reads();
+        for _ in 0..50 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+        }
+        assert_eq!(
+            worker.skydive_reads(),
+            reads_after_settle,
+            "zero UIA reads after launch stabilizes"
+        );
+    }
+
+    #[test]
+    fn launch_shortcut_via_idle_invokes_mic_once_and_shields_post_launch_stop_only_frame() {
+        use smb_core::status::BridgeVisualState;
+        use smb_skydive::uia::fixtures;
+        use smb_skydive::CaptureState;
+
+        let dir = TempDir::new("launch-via-idle");
+        let ui = MockUi::idle();
+        ui.set_state(UiState::NotRunning);
+        ui.enable_light_signal();
+
+        let ui_for_send = ui.clone();
+        let (sender, sent) = MockSender::with_on_send(move || {
+            // 1. launch_and_start observes IdleNotListening -> calls invoke_start (Mic x1)
+            // 2. invoke_start observes Listening ("Cancel voice connection")
+            // 3. collect_intents_at re-read hits weak ComposerStop (Inactive)
+            // 4. +1000ms finite re-read settles to Listening (Active)
+            ui_for_send.push_scripted(vec![
+                fixtures::idle(),
+                fixtures::composer_voice("Cancel voice connection", CaptureState::Inactive),
+                fixtures::composer_work_starting(),
+                fixtures::listening(),
+            ]);
+        });
+
+        let config = AppConfig {
+            skydive_launch_shortcut: Some("Ctrl+Shift+Space".to_string()),
+            ..AppConfig::default()
+        };
+        let target = SkydiveController::new(ui.clone(), sender, ExecutionMode::Live)
+            .with_settle_policy(
+                smb_skydive::SettlePolicy::new(
+                    Duration::from_millis(10),
+                    Duration::from_millis(40),
+                )
+                .with_sleeper(|_| {}),
+            );
+        let mut worker = RuntimeWorker::new(
+            MockReceiverAdapter::new(),
+            target,
+            FixedProbe::unbound_bulk(),
+            Box::new(InMemoryAutoStart::default()),
+            WorkerOptions {
+                config,
+                config_path: dir.config_path(),
+                autostart_enabled: false,
+                dry_run: false,
+                diagnostic_mode: DiagnosticMode::Normal,
+                startup_notice: None,
+            },
+        );
+        listening_setup(&mut worker);
+
+        let mut now = 100_000u64;
+        for _ in 0..5 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+        }
+
+        let shared: SharedSnapshot = Arc::new(Mutex::new(worker.snapshot()));
+        let mut publisher = SnapshotPublisher::default();
+        let mut shown: Vec<BridgeVisualState> = Vec::new();
+        publisher.publish_if_changed(&worker, &shared, &None);
+
+        worker
+            .engine_mut()
+            .adapter_mut()
+            .push_event(AdapterEvent::Button(lower_short("rx-1", TxSlot::Tx1, now)));
+        for _ in 0..15 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+            if publisher.publish_if_changed(&worker, &shared, &None) {
+                shown.push(shared.lock().unwrap().status.state);
+            }
+        }
+
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert_eq!(ui.calls(), vec!["start"]);
+        assert!(
+            !shown.contains(&BridgeVisualState::TaskRunning),
+            "{shown:?}"
+        );
+        assert_eq!(worker.snapshot().status.state, BridgeVisualState::Listening);
+    }
+
+    #[test]
+    fn launch_display_hold_clears_immediately_on_explicit_running_task_and_on_next_press() {
+        use smb_core::status::BridgeVisualState;
+        use smb_skydive::uia::fixtures;
+        use smb_skydive::CaptureState;
+
+        // A: explicit running task (OtherTask) clears hold immediately.
+        let dir_a = TempDir::new("launch-hold-explicit-task");
+        let ui_a = MockUi::idle();
+        ui_a.set_state(UiState::NotRunning);
+        ui_a.enable_light_signal();
+        let ui_for_send = ui_a.clone();
+        let (sender_a, _) = MockSender::with_on_send(move || {
+            ui_for_send.push_scripted(vec![
+                fixtures::composer_voice("Cancel voice connection", CaptureState::Inactive),
+                fixtures::composer_work_starting(),
+                fixtures::task_running_without_title("secret task"),
+            ]);
+        });
+        let config = AppConfig {
+            skydive_launch_shortcut: Some("Ctrl+Shift+Space".to_string()),
+            ..AppConfig::default()
+        };
+        let mut worker_a = worker_with(ui_a.clone(), sender_a, config.clone(), dir_a.config_path());
+        listening_setup(&mut worker_a);
+        let mut now = 100_000u64;
+        worker_a
+            .engine_mut()
+            .adapter_mut()
+            .push_event(AdapterEvent::Button(lower_short("rx-1", TxSlot::Tx1, now)));
+        now += WORKER_TICK_INTERVAL_MS;
+        worker_a.tick_at(now);
+        assert_eq!(
+            worker_a.snapshot().status.state,
+            BridgeVisualState::Listening
+        );
+        // At +1000ms finite re-read observes explicit TaskRunning -> immediately purple.
+        for _ in 0..6 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker_a.tick_at(now);
+        }
+        assert_eq!(
+            worker_a.snapshot().status.state,
+            BridgeVisualState::TaskRunning
+        );
+
+        // B: next button press during hold operates on raw weak ComposerStop and clears hold.
+        let dir_b = TempDir::new("launch-hold-next-press");
+        let ui_b = MockUi::idle();
+        ui_b.set_state(UiState::NotRunning);
+        ui_b.enable_light_signal();
+        let ui_for_send_b = ui_b.clone();
+        let (sender_b, _) = MockSender::with_on_send(move || {
+            ui_for_send_b.push_scripted(vec![
+                fixtures::composer_voice("Cancel voice connection", CaptureState::Inactive),
+                fixtures::composer_work_starting(),
+            ]);
+        });
+        let mut worker_b = worker_with(ui_b.clone(), sender_b, config, dir_b.config_path());
+        listening_setup(&mut worker_b);
+        let mut now_b = 100_000u64;
+        worker_b
+            .engine_mut()
+            .adapter_mut()
+            .push_event(AdapterEvent::Button(lower_short(
+                "rx-1",
+                TxSlot::Tx1,
+                now_b,
+            )));
+        now_b += WORKER_TICK_INTERVAL_MS;
+        worker_b.tick_at(now_b);
+        // Display is shielded as Listening, while raw state is weak ComposerStop.
+        assert_eq!(
+            worker_b.snapshot().status.state,
+            BridgeVisualState::Listening
+        );
+        assert!(worker_b.observed_skydive().is_stop_only_task());
+
+        // Second lower press during hold stops the composer via live raw observation.
+        now_b += 400;
+        worker_b
+            .engine_mut()
+            .adapter_mut()
+            .push_event(AdapterEvent::Button(lower_short(
+                "rx-1",
+                TxSlot::Tx1,
+                now_b,
+            )));
+        worker_b.tick_at(now_b);
+        assert!(
+            ui_b.calls().contains(&"stop_composer"),
+            "next press must still invoke stop_composer on raw state: {:?}",
+            ui_b.calls()
+        );
+        assert_eq!(worker_b.snapshot().status.state, BridgeVisualState::Ready);
+    }
+
+    #[test]
+    fn launch_display_hold_expires_with_final_reread_and_never_copies_weak_task_to_held_display() {
+        use smb_core::status::BridgeVisualState;
+        use smb_skydive::uia::fixtures;
+        use smb_skydive::CaptureState;
+
+        // Case 1: weak stop-only TaskRunning persists past deadline with unchanged LightSignal.
+        let dir = TempDir::new("launch-hold-expire");
+        let ui = MockUi::idle();
+        ui.set_state(UiState::NotRunning);
+        ui.enable_light_signal();
+        let ui_for_send = ui.clone();
+        let (sender, _) = MockSender::with_on_send(move || {
+            ui_for_send.push_scripted(vec![
+                fixtures::composer_voice("Cancel voice connection", CaptureState::Inactive),
+                fixtures::composer_work_starting(),
+            ]);
+        });
+        let config = AppConfig {
+            skydive_launch_shortcut: Some("Ctrl+Shift+Space".to_string()),
+            ..AppConfig::default()
+        };
+        let mut worker = worker_with(ui.clone(), sender, config.clone(), dir.config_path());
+        listening_setup(&mut worker);
+
+        let mut now = 100_000u64;
+        worker
+            .engine_mut()
+            .adapter_mut()
+            .push_event(AdapterEvent::Button(lower_short("rx-1", TxSlot::Tx1, now)));
+        now += WORKER_TICK_INTERVAL_MS;
+        worker.tick_at(now);
+        let hold_start = now;
+        assert_eq!(worker.snapshot().status.state, BridgeVisualState::Listening);
+
+        // Before deadline: stays shielded as Listening.
+        while now + WORKER_TICK_INTERVAL_MS < hold_start + TRANSITION_GRACE_MS {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+            assert_eq!(
+                worker.snapshot().status.state,
+                BridgeVisualState::Listening,
+                "at +{}ms",
+                now - hold_start
+            );
+        }
+        let reads_before_deadline = worker.skydive_reads();
+        // Cross deadline: guaranteed final re-read runs once, then reveals real TaskRunning.
+        now += WORKER_TICK_INTERVAL_MS;
+        worker.tick_at(now);
+        assert!(
+            worker.skydive_reads() > reads_before_deadline,
+            "deadline must trigger guaranteed final re-read even with unchanged LightSignal"
+        );
+        assert_eq!(
+            worker.snapshot().status.state,
+            BridgeVisualState::TaskRunning
+        );
+
+        // After expiry, zero further UIA reads while LightSignal stays unchanged.
+        let reads_after_deadline = worker.skydive_reads();
+        for _ in 0..30 {
+            now += WORKER_TICK_INTERVAL_MS;
+            worker.tick_at(now);
+        }
+        assert_eq!(worker.skydive_reads(), reads_after_deadline);
+
+        // Case 2: if the deadline final re-read sees non-UIPI Unknown after a weak
+        // stop-only TaskRunning, the weak TaskRunning must NOT be copied into held_display.
+        let dir2 = TempDir::new("launch-hold-no-copy-weak");
+        let ui2 = MockUi::idle();
+        ui2.set_state(UiState::NotRunning);
+        ui2.enable_light_signal();
+        let ui2_send = ui2.clone();
+        let (sender2, _) = MockSender::with_on_send(move || {
+            ui2_send.push_scripted(vec![
+                fixtures::composer_voice("Cancel voice connection", CaptureState::Inactive),
+                fixtures::composer_work_starting(),
+            ]);
+        });
+        let mut worker2 = worker_with(ui2.clone(), sender2, config, dir2.config_path());
+        listening_setup(&mut worker2);
+
+        let mut now2 = 100_000u64;
+        worker2
+            .engine_mut()
+            .adapter_mut()
+            .push_event(AdapterEvent::Button(lower_short("rx-1", TxSlot::Tx1, now2)));
+        now2 += WORKER_TICK_INTERVAL_MS;
+        worker2.tick_at(now2);
+        let hold_start2 = now2;
+        while now2 + WORKER_TICK_INTERVAL_MS < hold_start2 + TRANSITION_GRACE_MS {
+            now2 += WORKER_TICK_INTERVAL_MS;
+            worker2.tick_at(now2);
+        }
+        // Switch underlying screen to non-UIPI Unknown (same LightSignal!) right at deadline.
+        ui2.set_custom(Some(fixtures::composer_voice(
+            "Starting voice…",
+            CaptureState::Inactive,
+        )));
+        now2 += WORKER_TICK_INTERVAL_MS;
+        worker2.tick_at(now2);
+        assert_eq!(worker2.observed_skydive().state, SkydiveState::Unknown);
+        assert_eq!(
+            worker2.snapshot().status.state,
+            BridgeVisualState::NeedsAttention,
+            "weak stop-only TaskRunning must never be copied into held_display"
+        );
     }
 }
