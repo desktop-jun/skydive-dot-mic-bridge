@@ -1,0 +1,38 @@
+name: Remove the obsolete signing plan from v1.0.0
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/update-v1-0-0-notes.yml]
+
+permissions: {}
+
+jobs:
+  update-notes:
+    if: github.repository == 'desktop-jun/skydive-mic-bridge' && github.event.before == 'c986541d20558b21020a3e95c80a760db06a443c' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Update only the v1.0.0 release description
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          endpoint = "repos/desktop-jun/skydive-mic-bridge/releases/501914673"
+          current = json.loads(subprocess.check_output(["gh", "api", endpoint]))
+          expected = "Release assets for v1.0.0. smb-app.exe runs on its own as a single file (the minimal Skydive-control helper mode is embedded; it is started as smb-app.exe --skydive-helper when you press Connect). smb-diag.exe (read-only diagnostics) and smb-skydive-helper.exe (optional single-shot CLI for development and diagnostics) are extras. Verify downloads against SHA256SUMS.txt. See docs/COMPATIBILITY.md for what is verified on real hardware and what remains unverified.\n\n**v1.0.0 is unsigned / 未署名です。** Skydive Mic Bridge uses a DJI microphone button to control voice input and stop tasks in Skydive on Windows. The project is seeking SignPath Foundation signing for future releases.\n\n[Downloads and removal](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/DOWNLOAD.md) · [Code signing policy](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/CODE_SIGNING.md) · [Privacy policy](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/PRIVACY.md)"
+          sentence = " The project is seeking SignPath Foundation signing for future releases."
+          if current["tag_name"] != "v1.0.0" or current["draft"] or current["body"] != expected or expected.count(sentence) != 1:
+              raise SystemExit("Unexpected release or notes. No changes made.")
+          notes = expected.replace(sentence, "", 1)
+          updated = json.loads(subprocess.check_output(["gh", "api", "--method", "PATCH", endpoint, "--raw-field", "body=" + notes]))
+          if updated["body"] != notes:
+              raise SystemExit("Release notes verification failed.")
+          PY
