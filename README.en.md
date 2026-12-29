@@ -12,7 +12,7 @@ Press the **lower link button** on a DJI Mic Mini 2S once to start voice input i
 
 ## Getting started
 
-**v1.0.0 is unsigned.** The project is seeking code signing through SignPath Foundation for future releases. See the [Code signing policy](CODE_SIGNING.md).
+**v1.0.0 is unsigned.** Before running `smb-app.exe`, follow the steps below to compare its SHA-256 hash with the value in `SHA256SUMS.txt`.
 
 Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (the UI is in Japanese).
 

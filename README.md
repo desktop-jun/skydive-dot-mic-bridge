@@ -12,7 +12,7 @@ DJI Mic Mini 2S の **下側ボタン** を 1 回押すと、Windows 版 Skydive
 
 ## 使い方
 
-**v1.0.0 は未署名です。** 今後のリリースで SignPath Foundation による署名の利用を希望しています。[コード署名の方針](CODE_SIGNING.md)
+**v1.0.0 は未署名です。** 起動前に、以下の手順で `smb-app.exe` の SHA-256 ハッシュを `SHA256SUMS.txt` の値と照合してください。
 
 Skydive Mic Bridge は、Windows のタスクトレイに常駐する軽量なアプリです。
 
