@@ -1,6 +1,6 @@
 # Skydive Mic Bridge
 
-[日本語](README.md) · v1.0.0 · Windows 11 x64 · [MIT](LICENSE)
+[日本語](README.md) · v1.1.0 · Windows 11 x64 · [MIT](LICENSE)
 
 [Downloads and removal](DOWNLOAD.md) · [Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)
 
@@ -12,11 +12,11 @@ Press the **lower link button** on a DJI Mic Mini 2S once to start voice input i
 
 ## Getting started
 
-**v1.0.0 is unsigned.** Before running `smb-app.exe`, follow the steps below to compare its SHA-256 hash with the value in `SHA256SUMS.txt`.
+**v1.1.0 is unsigned.** Before running `smb-app.exe`, follow the steps below to compare its SHA-256 hash with the value in `SHA256SUMS.txt`.
 
 Skydive Mic Bridge runs in the Windows system tray.
 
-**Display language** · Starting with v1.1.0 the app uses Japanese when your Windows display language is Japanese and English otherwise. After changing your display language, sign out of Windows if prompted and relaunch the app. Keyboard layout and regional formats do not affect the interface. The original v1.0.0 release uses Japanese only.
+**Display language** · The app starts in Japanese if your Windows display language is Japanese. Otherwise it starts in English. After changing your display language, sign out of Windows if prompted and relaunch the app. Keyboard layout and regional formats do not affect the interface.
 
 1. Download `smb-app.exe` from **[Releases](https://github.com/desktop-jun/skydive-mic-bridge/releases/latest)**. This single file is all you need to run.
 
@@ -82,7 +82,9 @@ In this mode, WebView2 is never started, HID devices are not opened, and setting
 
 ## Hardware testing
 
-| Area | Verified on hardware | Hardware verification pending in v1.0.0 |
+The hardware results below come from earlier builds. [Windows CI](https://github.com/desktop-jun/skydive-mic-bridge/actions/runs/52529213563) checked both languages with simulated receiver data and ran the standalone EXE self-check. We have yet to test v1.1.0 with a physical receiver.
+
+| Area | Verified on hardware | Pending in those tests |
 | --- | --- | --- |
 | Start and stop voice input | Lower-button presses on the Mobile Receiver in v1.0.0 and on the Standard Receiver in a pre-release build | Standard Receiver in v1.0.0 |
 | Stop a task | With the Mobile Receiver in v1.0.0, one press stopped a task at launch (composer) or while running (status pill) | Task stopping on the Standard Receiver and in alternate composer layouts |

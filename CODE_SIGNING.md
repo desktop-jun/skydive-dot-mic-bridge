@@ -1,8 +1,8 @@
 # Code signing policy
 
-**Skydive Mic Bridge v1.0.0 is unsigned.** Before running `smb-app.exe`, follow the [download verification steps](DOWNLOAD.md#before-running) to compare its SHA-256 hash with the entry in `SHA256SUMS.txt` from the same release. If the values differ, do not run the file. A matching hash does not verify the publisher’s identity.
+**Skydive Mic Bridge v1.1.0 and v1.0.0 are unsigned.** Before running `smb-app.exe`, follow the [download verification steps](DOWNLOAD.md#before-running) to compare its SHA-256 hash with the entry in `SHA256SUMS.txt` from the same release. If the values differ, do not run the file. A matching hash does not verify the publisher’s identity.
 
-**v1.0.0 は未署名です。** 起動前に、[ダウンロードページの手順](DOWNLOAD.md#before-running)に沿って、`smb-app.exe` の SHA-256 ハッシュを同じリリースの `SHA256SUMS.txt` にある値と照合してください。一致しない場合は起動しないでください。ハッシュが一致しても、発行元の身元までは確認できません。
+**v1.1.0、v1.0.0 はともに未署名です。** 起動前に、[ダウンロードページの手順](DOWNLOAD.md#before-running)に沿って、`smb-app.exe` の SHA-256 ハッシュを同じリリースの `SHA256SUMS.txt` にある値と照合してください。一致しない場合は起動しないでください。ハッシュが一致しても、発行元の身元までは確認できません。
 
 ## Release checks
 

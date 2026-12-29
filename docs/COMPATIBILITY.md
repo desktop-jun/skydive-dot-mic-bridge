@@ -14,6 +14,8 @@ Anything marked Unverified must not be relied on in production use. The automate
 
 Hardware checks in December 2026 used Windows 11 x64, release builds compiled with Rust 1.100 (2021 edition), and the DJI Mic Mini 2S Standard RX (`2CA3:4015`) or Mobile RX (`2CA3:4011`). The v1.0.0 button tests on 2026-12-29 used the Mobile RX.
 
+**v1.1.0 (2026-12-29).** [Windows CI](https://github.com/desktop-jun/skydive-mic-bridge/actions/runs/52529213563) passed 530 Rust tests, exercised the Japanese and English dashboard, settings and diagnostics with mock IPC, and ran the single-file self-check. These tests used no physical DJI receiver. All receiver observations below predate v1.1.0.
+
 ## Real-device verification matrix (RX and features)
 
 | Target / feature | Implementation and mock tests | Real-device status | Notes |
