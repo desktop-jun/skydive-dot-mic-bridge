@@ -165,7 +165,8 @@ pub trait ReceiverAdapter {
     ///
     /// Only adapters that read real hardware return the shared gate: the
     /// runtime then updates its policy and may install the keyboard hook while
-    /// the opt-in option is enabled. Mock, dry-run and `--self-check` adapters
+    /// Skydive can be operated (automatic, no user setting). Mock, dry-run and
+    /// `--self-check` adapters
     /// return `None`, so no hook is ever installed on those paths.
     fn volume_suppression_gate(&self) -> Option<Arc<VolumeSuppressionGate>> {
         None

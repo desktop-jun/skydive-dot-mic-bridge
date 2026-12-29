@@ -18,6 +18,7 @@ smb-core = { path = "../smb-core" }
 smb-dji = { path = "../smb-dji" }
 smb-skydive = { path = "../smb-skydive" }
 smb-diag = { path = "../smb-diag" }
+smb-skydive-helper = { path = "../smb-skydive-helper" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

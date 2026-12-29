@@ -126,12 +126,8 @@
       </label>
     </div>
 
-    <h2 class="group-label">安全と音量</h2>
+    <h2 class="group-label">安全</h2>
     <div class="group">
-      <label class="row">
-        <span class="row-label"><span id="suppress-name">下ボタンの音量アップを防ぐ</span><button type="button" class="help" aria-label="下ボタンの音量アップを防ぐ の説明" data-help="下ボタンを押したときに Windows の音量が上がるのを防ぎます。&#10;このアプリが動いていて、下ボタンで Skydive を操作できる間だけ働きます。ほかのキーボードの音量キーはそのまま使えます。">?</button></span>
-        <input id="suppress" type="checkbox" role="switch" class="switch" aria-labelledby="suppress-name">
-      </label>
       <form id="limit-form" class="row" novalidate>
         <span class="row-label">聞き取りの自動停止<button type="button" class="help" id="limit-text" aria-label="聞き取りの自動停止 の説明">?</button></span>
         <span class="row-value" id="limit-preset">
@@ -154,6 +150,7 @@
       </label>
     </div>
     <p class="footnote">このアプリは Windows のドライバー、DJI 機器の設定、Windows のオーディオ設定を変更しません。</p>
+    <p class="footnote">下ボタンで Skydive を操作できる間は、DJI 下ボタンの音量アップを自動で防ぎます（ほかのキーボードの音量キーはそのまま使えます）。</p>
   </section>
 
   <section id="tab-diagnostics" class="tab" aria-label="診断" hidden>

@@ -13,9 +13,13 @@
 //!   helper (which re-reads the live UI and re-checks the invoke plan itself
 //!   before pressing anything).
 //!
-//! [`enable_helper`](HelperBackedSkydiveUi::enable_helper) launches the helper
-//! next to the app with `ShellExecuteExW(runas)` + `SW_HIDE` and waits for the
-//! authenticated connection; [`disable_helper`](HelperBackedSkydiveUi::disable_helper)
+//! [`enable_helper`](HelperBackedSkydiveUi::enable_helper) launches *this same
+//! executable* again with [`SELF_HELPER_FLAG`] (`--skydive-helper`) using
+//! `ShellExecuteExW(runas)` + `SW_HIDE` and waits for the authenticated
+//! connection, so the app ships and runs as a single `smb-app.exe` file.
+//! [`enable_helper_at`](HelperBackedSkydiveUi::enable_helper_at) keeps the
+//! separate-executable form (`smb-skydive-helper.exe serve-pipe ...`) for
+//! development and diagnostics. [`disable_helper`](HelperBackedSkydiveUi::disable_helper)
 //! sends `shutdown` and disconnects. `Drop` always sends `shutdown`.
 
 use std::cell::RefCell;
@@ -42,8 +46,19 @@ use crate::uia::{
     InvokeAction, LightSignal, SkydiveUiBackend, UiError, UiSnapshot, WindowsSkydiveUia,
 };
 
-/// File name of the helper executable expected next to the app.
+/// File name of the optional stand-alone helper executable
+/// (`smb-skydive-helper.exe`, used only by [`HelperBackedSkydiveUi::enable_helper_at`]
+/// for development and diagnostics; the app itself does not need it).
 pub const HELPER_EXE_NAME: &str = "smb-skydive-helper.exe";
+
+/// Command-line flag that switches `smb-app.exe` into the embedded helper
+/// mode. `smb-app.exe --skydive-helper --pipe <name> --parent-pid <pid> --token <token>`
+/// behaves exactly like `smb-skydive-helper.exe serve-pipe ...` and nothing else.
+pub const SELF_HELPER_FLAG: &str = "--skydive-helper";
+
+/// Sub-command of the stand-alone `smb-skydive-helper.exe` used by
+/// [`HelperBackedSkydiveUi::enable_helper_at`].
+const SERVE_PIPE_SUBCOMMAND: &str = "serve-pipe";
 
 /// `STILL_ACTIVE` return value of `GetExitCodeProcess`.
 const STILL_ACTIVE: u32 = 259;
@@ -95,7 +110,7 @@ pub enum HelperEnableOutcome {
     },
     /// The user declined the UAC prompt (the helper was not started).
     Cancelled,
-    /// The helper executable was not found next to the app.
+    /// The helper executable was not found at the given path.
     NotFound,
     /// The helper connected but failed an identity or handshake check
     /// (different user, different parent, wrong token, ...).
@@ -115,7 +130,7 @@ impl HelperEnableOutcome {
         match self {
             Self::Connected { pid } => format!("connected (helper pid {pid})"),
             Self::Cancelled => "the elevation prompt was cancelled".to_string(),
-            Self::NotFound => format!("{HELPER_EXE_NAME} was not found next to this executable"),
+            Self::NotFound => format!("{HELPER_EXE_NAME} was not found at the given path"),
             Self::Rejected(reason) => format!("the helper was rejected: {reason}"),
             Self::Failed(reason) => format!("the helper could not be started: {reason}"),
         }
@@ -240,34 +255,51 @@ impl HelperBackedSkydiveUi {
         self.inner.borrow().connected.is_some()
     }
 
-    /// Launches `smb-skydive-helper.exe` from the directory of the current
-    /// executable with `ShellExecuteExW(runas)` + `SW_HIDE`, passes it the pipe
-    /// name, parent process id and one-use token, and waits for the
-    /// authenticated connection.
+    /// Launches *this same executable* again with [`SELF_HELPER_FLAG`]
+    /// (`--skydive-helper`) using `ShellExecuteExW(runas)` + `SW_HIDE`, passes
+    /// it the pipe name, parent process id and one-use token, and waits for the
+    /// authenticated connection. No separate helper executable is needed.
     pub fn enable_helper(&mut self) -> HelperEnableOutcome {
         let exe = match std::env::current_exe() {
-            Ok(path) => path.with_file_name(HELPER_EXE_NAME),
+            Ok(path) => path,
             Err(err) => {
                 let message = format!("could not locate the current executable: {err}");
                 self.inner.borrow_mut().status = HelperStatus::Error(message.clone());
                 return HelperEnableOutcome::Failed(message);
             }
         };
-        self.enable_helper_at(&exe)
+        self.enable_helper_with_command(&exe, SELF_HELPER_FLAG, true)
     }
 
-    /// Same as [`Self::enable_helper`], with an explicit helper executable
-    /// path.
+    /// Same as [`Self::enable_helper`], with an explicit stand-alone helper
+    /// executable (`smb-skydive-helper.exe serve-pipe ...`). Kept for
+    /// development and diagnostics; the shipped app does not need it.
     pub fn enable_helper_at(&mut self, helper_exe: &Path) -> HelperEnableOutcome {
+        self.enable_helper_with_command(helper_exe, SERVE_PIPE_SUBCOMMAND, false)
+    }
+
+    fn enable_helper_with_command(
+        &mut self,
+        helper_exe: &Path,
+        command: &str,
+        embedded: bool,
+    ) -> HelperEnableOutcome {
         let mut inner = self.inner.borrow_mut();
         if let Some(conn) = &inner.connected {
             return HelperEnableOutcome::Connected { pid: conn.pid };
         }
         if !helper_exe.is_file() {
-            let message = format!(
-                "{HELPER_EXE_NAME} was not found at {}",
-                helper_exe.display()
-            );
+            let message = if embedded {
+                format!(
+                    "the current executable was not found at {}",
+                    helper_exe.display()
+                )
+            } else {
+                format!(
+                    "{HELPER_EXE_NAME} was not found at {}",
+                    helper_exe.display()
+                )
+            };
             inner.status = HelperStatus::Error(message);
             return HelperEnableOutcome::NotFound;
         }
@@ -279,11 +311,11 @@ impl HelperBackedSkydiveUi {
                 return HelperEnableOutcome::Failed(message);
             }
         };
-        let params = format!(
-            "serve-pipe --pipe \"{}\" --parent-pid {} --token {}",
+        let params = helper_command_line(
+            command,
             server.pipe_name(),
             std::process::id(),
-            server.token()
+            server.token(),
         );
         let process = match launch_elevated_helper(helper_exe, &params) {
             Ok(process) => process,
@@ -414,6 +446,13 @@ impl Drop for HelperBackedSkydiveUi {
     }
 }
 
+/// The command line passed to the elevated helper process: either the
+/// embedded mode of this executable ([`SELF_HELPER_FLAG`]) or the stand-alone
+/// `serve-pipe` sub-command.
+fn helper_command_line(command: &str, pipe_name: &str, parent_pid: u32, token: &str) -> String {
+    format!("{command} --pipe \"{pipe_name}\" --parent-pid {parent_pid} --token {token}")
+}
+
 fn wide_null(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -514,6 +553,25 @@ mod tests {
             );
         }
         assert_eq!(ui.helper_status(), HelperStatus::Disconnected);
+    }
+
+    #[test]
+    fn the_embedded_helper_command_line_reuses_this_executable() {
+        assert_eq!(SELF_HELPER_FLAG, "--skydive-helper");
+        assert_eq!(
+            helper_command_line(
+                SELF_HELPER_FLAG,
+                r"\\.\pipe\smb-skydive-helper-x",
+                1234,
+                "abcd"
+            ),
+            r#"--skydive-helper --pipe "\\.\pipe\smb-skydive-helper-x" --parent-pid 1234 --token abcd"#
+        );
+        // The stand-alone form is kept for development and diagnostics.
+        assert!(
+            helper_command_line(SERVE_PIPE_SUBCOMMAND, r"\\.\pipe\y", 1, "00")
+                .starts_with("serve-pipe --pipe ")
+        );
     }
 
     #[test]

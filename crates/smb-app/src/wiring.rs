@@ -57,6 +57,10 @@ pub fn prepare_gui() -> Result<GuiSetup, String> {
     // で操作できない状態に閉じ込めない）。初回起動や破損からの復旧では受信機の
     // 許可が 1 件もないので、下ボタンを押しても何も操作しない。
     config.master_enabled = true;
+    // 音量アップ抑止もユーザー設定にしない（下ボタンで Skydive を操作できる間は
+    // 常に自動で抑止する）。古い config.json の `suppress_dji_volume_up: false`
+    // をここで true に戻し、OFF に固定されたままにならないようにする。
+    config.suppress_dji_volume_up = true;
     Ok(GuiSetup {
         config,
         config_path,
@@ -158,9 +162,12 @@ impl ReceiverAdapter for GuiReceiverAdapter {
 pub fn spawn_gui_worker_live(setup: GuiSetup, notifier: Option<UpdateNotifier>) -> WorkerHandle {
     let mut config = setup.config;
     config.normalize();
+    // 音量アップ抑止は設定なしで自動（下ボタンで Skydive を操作できる間だけ有効）。
+    config.suppress_dji_volume_up = true;
     let (adapter, startup_notice) = {
         // HID 読み取りの最速パスと実行時ポリシー更新で共有する抑止ゲート。
-        // 既定は非武装（設定 suppress_dji_volume_up が true のときだけ動く）。
+        // 既定は非武装で、`refresh_volume_suppression` がポリシー（操作 ON＋
+        // 有効な押下）を反映したときだけ動く。
         let gate = Arc::new(VolumeSuppressionGate::new());
         match LiveReceiverAdapter::start_with_gate(gate) {
             Ok(adapter) => (GuiReceiverAdapter::Live(adapter), None),

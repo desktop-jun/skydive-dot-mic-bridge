@@ -34,12 +34,6 @@ pub enum UiAction {
     SetDryRun { enabled: bool },
     /// スマート1回押し。
     SetSmartSinglePress { enabled: bool },
-    /// DJI 音量＋抑止。ON には確認が必要。
-    SetSuppressVolume {
-        enabled: bool,
-        #[serde(default)]
-        confirmed: bool,
-    },
     /// TX の操作モード。
     SetTxMode { slot: u8, mode: UiMode },
     /// TX の表示名（空で既定名）。
@@ -149,12 +143,6 @@ pub fn decide(action: UiAction, snapshot: &DashboardSnapshot) -> Result<UiEffect
         UiAction::Exit => return Ok(UiEffect::Exit),
         UiAction::SetDryRun { enabled } => C::SetDryRun(enabled),
         UiAction::SetSmartSinglePress { enabled } => C::SetSmartSinglePress(enabled),
-        UiAction::SetSuppressVolume { enabled, confirmed } => {
-            if enabled && !confirmed {
-                return Err(NEEDS_CONFIRM.to_string());
-            }
-            C::SetSuppressDjiVolumeUp(enabled)
-        }
         UiAction::SetTxMode { slot, mode } => {
             let (slot, card) = card(snapshot, slot)?;
             if !card.can_toggle_mode {
@@ -394,7 +382,6 @@ struct UiSettings {
     shortcut: String,
     default_shortcut: &'static str,
     smart_press: bool,
-    suppress_volume: bool,
     autostart: bool,
     config_path: String,
 }
@@ -697,7 +684,6 @@ impl UiModel {
                     .unwrap_or_default(),
                 default_shortcut: DEFAULT_SKYDIVE_LAUNCH_SHORTCUT,
                 smart_press: s.settings.smart_single_press,
-                suppress_volume: s.settings.suppress_dji_volume_up,
                 autostart: s.settings.autostart_enabled,
                 config_path: s.settings.config_path.clone(),
             },
@@ -800,10 +786,6 @@ mod tests {
             A::Ready,
             A::SetDryRun { enabled: false },
             A::SetSmartSinglePress { enabled: true },
-            A::SetSuppressVolume {
-                enabled: true,
-                confirmed: true,
-            },
             A::SetTxMode {
                 slot: 1,
                 mode: UiMode::Skydive,
@@ -863,6 +845,9 @@ mod tests {
             r#"{"type":"format_disk"}"#,
             // 廃止した「一時停止」スイッチの操作は、もう受け付けない。
             r#"{"type":"set_master","enabled":true}"#,
+            // 音量アップ抑止は設定不要の自動になったので、画面からの操作も受け付けない。
+            r#"{"type":"set_suppress_volume","enabled":true,"confirmed":true}"#,
+            r#"{"type":"set_suppress_volume","enabled":false}"#,
             r#"{"type":"set_dry_run"}"#,
             r#"{"type":"set_dry_run","enabled":1}"#,
             r#"{"type":"set_tx_mode","slot":1,"mode":"other"}"#,
@@ -874,12 +859,8 @@ mod tests {
     #[test]
     fn dangerous_actions_require_confirmation() {
         let s = snapshot(true);
-        for json in [
-            r#"{"type":"set_suppress_volume","enabled":true}"#,
-            r#"{"type":"register_tx","slot":1}"#,
-        ] {
-            assert!(decide(parse_action(json).unwrap(), &s).is_err(), "{json}");
-        }
+        let json = r#"{"type":"register_tx","slot":1}"#;
+        assert!(decide(parse_action(json).unwrap(), &s).is_err(), "{json}");
         assert_eq!(
             decide(
                 UiAction::RegisterTx {
@@ -1290,7 +1271,7 @@ mod tests {
         }
         assert_eq!(html.matches("data-tab=").count(), 3);
         // スイッチは見出しに関連付けてあること（説明は「?」の中にある）。
-        for switch in ["control", "smart", "suppress", "autostart", "dryrun"] {
+        for switch in ["control", "smart", "autostart", "dryrun"] {
             assert!(html.contains(&format!("id=\"{switch}-name\"")), "{switch}");
             assert!(
                 html.contains(&format!("aria-labelledby=\"{switch}-name\"")),

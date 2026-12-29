@@ -618,7 +618,7 @@ impl SkydiveStatusView {
     }
 }
 
-/// Skydive 操作ヘルパー（極小昇格ヘルパー `smb-skydive-helper.exe`）の表示用の状態。
+/// Skydive 操作ヘルパー（`smb-app.exe --skydive-helper` として昇格起動される極小の裏方モード）の表示用の状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkydiveHelperState {
     /// 未接続（ローカル読み取りのみ。Skydive の操作は行わない）。
@@ -930,6 +930,10 @@ impl DetectionStatusView {
 // 設定表示
 // ---------------------------------------------------------------------------
 
+/// 下ボタンの音量アップ抑止は設定ではなく自動（下ボタンで Skydive を操作できる間だけ）。
+pub const VOLUME_UP_SUPPRESSION_LINE: &str =
+    "下ボタンの音量アップを防ぐ: 自動（下ボタンで Skydive を操作できる間だけ）";
+
 /// 設定項目の表示。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsView {
@@ -941,8 +945,6 @@ pub struct SettingsView {
     pub double_press_verified: bool,
     /// スマート1回押し（タスク実行中→停止）が ON か（既定 ON）。
     pub smart_single_press: bool,
-    /// アプリ稼働中・Skydive 時の DJI 由来 VK_VOLUME_UP 抑止が ON か（既定 OFF）。
-    pub suppress_dji_volume_up: bool,
     /// 自動起動が ON か（レジストリの実状態。初期 OFF）。
     pub autostart_enabled: bool,
     /// 設定ファイルのパス文字列。
@@ -979,18 +981,6 @@ impl SettingsView {
         format!(
             "1回押しで起動と開始（タスク実行中→停止）: {}",
             if self.smart_single_press { "ON" } else { "OFF" }
-        )
-    }
-
-    /// 下ボタンの音量アップを防ぐトグルボタンの表示文字列。
-    pub fn suppress_dji_volume_up_text(&self) -> String {
-        format!(
-            "下ボタンの音量アップを防ぐ（稼働中・Skydive時のみ）: {}",
-            if self.suppress_dji_volume_up {
-                "ON"
-            } else {
-                "OFF"
-            }
         )
     }
 
@@ -1326,7 +1316,7 @@ impl DashboardSnapshot {
         ));
         lines.push(self.settings.double_tap_text());
         lines.push(self.settings.smart_single_press_text());
-        lines.push(self.settings.suppress_dji_volume_up_text());
+        lines.push(VOLUME_UP_SUPPRESSION_LINE.to_string());
         lines.push(self.settings.autostart_text());
         lines.push(format!("設定ファイル: {}", self.settings.config_path));
         for line in &self.capabilities {
@@ -1561,7 +1551,6 @@ pub fn build_snapshot(facts: SnapshotFacts) -> DashboardSnapshot {
         double_tap_window_ms: facts.config.effective_double_tap_window_ms(),
         double_press_verified: facts.config.double_press_verified,
         smart_single_press: facts.config.smart_single_press,
-        suppress_dji_volume_up: facts.config.suppress_dji_volume_up,
         autostart_enabled: facts.autostart_enabled,
         config_path: facts.config_path.clone(),
     };
@@ -2324,7 +2313,7 @@ mod tests {
             "起動ショートカット:",
             "二連続押下判定窓: 350 ms",
             "1回押しで起動と開始（タスク実行中→停止）: ON",
-            "下ボタンの音量アップを防ぐ（稼働中・Skydive時のみ）: OFF",
+            VOLUME_UP_SUPPRESSION_LINE,
             "自動起動: OFF",
             "機能確認",
         ] {

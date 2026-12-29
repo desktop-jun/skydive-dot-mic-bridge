@@ -5,6 +5,10 @@
 //!   スナップショット構築 → 安全終了パス（Listen-Guard への通知）」を実行し、
 //!   すべて成功すれば終了コード 0 を返すスモークテストモード.
 //! - `--help` / `--version`: 使い方を表示する.
+//! - `--skydive-helper`（内部用）: 自分自身を Skydive 操作専用の裏方モードとして
+//!   起動する（「Skydive に接続…」から昇格起動される）。単一インスタンス判定・
+//!   GUI・WebView2・HID・設定読込は一切行わず、名前付きパイプで親の
+//!   `smb-app.exe` とだけつながる.
 //!
 //! どのモードでも DJI 機器設定・Windows ドライバー・Windows オーディオ設定・
 //! 既定マイクを変更しない。
@@ -27,6 +31,8 @@ Skydive Mic Bridge - Windows 11 軽量トレイ常駐アプリ
   smb-app --help          このヘルプを表示します
   smb-app --version       バージョンを表示します
 
+（--skydive-helper は内部用です。通常は使いません。）
+
 安全上の約束:
   - 起動・終了・操作の ON/OFF のいずれでも DJI 機器設定、Windows ドライバー、
     Windows オーディオ設定・既定マイクを変更しません。
@@ -38,6 +44,12 @@ Skydive Mic Bridge - Windows 11 軽量トレイ常駐アプリ
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // 昇格した裏方モードは、単一インスタンス判定・GUI・WebView2・HID・設定読込より
+    // 前に処理してすぐ抜ける（引数の形は `--skydive-helper --pipe <name>
+    // --parent-pid <pid> --token <token>` の 1 通りだけ）.
+    if args.first().map(String::as_str) == Some(smb_skydive::helper_backend::SELF_HELPER_FLAG) {
+        return run_embedded_helper(&args[1..]);
+    }
     match args.first().map(String::as_str) {
         None => run_gui(),
         Some("--self-check") => {
@@ -61,6 +73,71 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// `--skydive-helper`: 自分自身を Skydive 操作の裏方（昇格）モードで動かす.
+///
+/// ここでは単一インスタンス判定・GUI・WebView2・HID・設定読込を行わない。
+/// 受け付けるのは `--pipe <name> --parent-pid <pid> --token <hex>` の 3 つだけで、
+/// 未知の引数・欠落・重複はその場で exit 2 にする。パイプ名とトークンは
+/// 標準出力・標準エラー・ログのどこにも出さない。
+///
+/// 終了コード: 0 正常 / 2 引数不正 / 4 接続相手（親プロセス・同一ユーザー・
+/// トークン）の確認に失敗 / 5 それ以外の失敗.
+#[cfg(windows)]
+fn run_embedded_helper(args: &[String]) -> ExitCode {
+    use smb_skydive_helper::cli::{parse, Command};
+
+    let mut full: Vec<String> = Vec::with_capacity(args.len() + 1);
+    full.push("serve-pipe".to_string());
+    full.extend_from_slice(args);
+    let (pipe, parent_pid, token) = match parse(&full) {
+        Ok(Command::ServePipe {
+            pipe,
+            parent_pid,
+            token,
+        }) => (pipe, parent_pid, token),
+        // エラー文面はそのまま出さない（引数にトークンが紛れていても表示しない）.
+        _ => {
+            attach_parent_console();
+            eprintln!("--skydive-helper: 引数が正しくありません");
+            return ExitCode::from(2);
+        }
+    };
+    serve_embedded_helper(&pipe, parent_pid, &token)
+}
+
+/// 裏方モードの本体: 読み取り専用の UIA リーダーを作り、名前付きパイプの
+/// サーバーループ（`ping` / `snapshot` / `invoke` / `shutdown` の 4 コマンドだけ）を回す.
+#[cfg(windows)]
+fn serve_embedded_helper(pipe: &str, parent_pid: u32, token: &str) -> ExitCode {
+    let ui = match smb_skydive::uia::WindowsSkydiveUia::new() {
+        Ok(ui) => ui,
+        Err(_) => {
+            attach_parent_console();
+            eprintln!("--skydive-helper: Skydive の画面を読み取る準備ができませんでした");
+            return ExitCode::from(5);
+        }
+    };
+    match smb_skydive_helper::serve_pipe::serve(pipe, parent_pid, token, &ui) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(smb_skydive::HelperIpcError::Rejected(_)) => {
+            attach_parent_console();
+            eprintln!("--skydive-helper: 接続相手の確認に失敗しました");
+            ExitCode::from(4)
+        }
+        Err(_) => {
+            attach_parent_console();
+            eprintln!("--skydive-helper: アプリとの接続を確立できませんでした");
+            ExitCode::from(5)
+        }
+    }
+}
+
+/// `--skydive-helper`（Windows 以外では使えない内部モード）.
+#[cfg(not(windows))]
+fn run_embedded_helper(_args: &[String]) -> ExitCode {
+    ExitCode::from(2)
 }
 
 /// コンソールから直接起動された場合に、親プロセスのコンソールへ出力を接続する.

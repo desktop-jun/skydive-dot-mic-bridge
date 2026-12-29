@@ -445,7 +445,6 @@
 
     const s = next.settings;
     $('smart').checked = s.smart_press;
-    $('suppress').checked = s.suppress_volume;
     $('dryrun').checked = next.dry_run;
     $('autostart').checked = s.autostart;
     savedShortcut = s.shortcut;
@@ -508,12 +507,6 @@
   toggle('smart', (enabled) => send('set_smart_single_press', { enabled }));
   toggle('dryrun', (enabled) => send('set_dry_run', { enabled }));
   toggle('autostart', (enabled) => send('set_autostart', { enabled }));
-  toggle('suppress', (enabled) => {
-    if (!enabled) return send('set_suppress_volume', { enabled });
-    ask('「下ボタンの音量アップを防ぐ」をオンにしますか？',
-      '・アプリが稼働中で、下ボタンで Skydive を操作できるときだけ、下ボタンで起きる Windows の音量＋を、押した直後 120ms の間に1回だけ抑えます。\n・操作が OFF のときや、ほかのキーボードの音量＋はそのまま通します（押した直後 120ms に重なった場合のみ抑えられます）。\n・この設定をオフにしたとき、下ボタンの操作をオフにしたとき、アプリを終了したときは自動的に解除します。',
-      'オンにする', () => send('set_suppress_volume', { enabled: true, confirmed: true }));
-  });
 
   $('begin').onclick = () => send('begin_press_to_consent');
   $('hero-begin').onclick = () => send('begin_press_to_consent');

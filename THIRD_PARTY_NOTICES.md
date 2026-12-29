@@ -184,7 +184,7 @@ The full license texts covering the crates in section 3 (and the BSD-2-Clause re
 
 For dual-licensed crates the recipient may choose either license. The MIT and Apache-2.0 texts are the standard texts as distributed by the respective crates; no modifications were made. The project's own license is [LICENSE](LICENSE).
 
-These license files and this notice are attached to every release alongside the compiled binaries (`smb-app.exe`, `smb-skydive-helper.exe`, `smb-diag.exe`).
+These license files and this notice are attached to every release alongside the compiled binaries (`smb-app.exe`; optional extras `smb-skydive-helper.exe` and `smb-diag.exe`). `smb-app.exe` is a single self-contained file: its embedded helper mode (`smb-app.exe --skydive-helper`) is built from the same workspace crates listed above and adds no third-party packages beyond them.
 
 ## 5. Dependency authors and copyright notices
 

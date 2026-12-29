@@ -19,7 +19,7 @@ The bridge treats the DJI receiver and transmitters as **read-only telemetry sou
 | Other processes | No injection, no memory writes, no private APIs. Skydive is driven only through documented UI Automation and an optional `SendInput` launch shortcut (default `Ctrl+Shift+Space`, changeable or removable). |
 | Upper button (power/record) | Never assigned to an AI action, by design in `GestureRecognizer`. |
 | Normal-mode TX / other keyboards | Normal-mode TX presses are dropped at the mode gate. The keyboard hook only ever considers `VK_VOLUME_UP`, and only suppresses it inside an armed 120 ms window for a verified Skydive TX. |
-| Persistence on stop/exit | The keyboard hook is unhooked when suppression or the control switch ("下ボタンで Skydive を操作") is turned OFF and on exit; the auth/standby state does not hold any driver handle or service. |
+| Persistence on stop/exit | The keyboard hook is unhooked when the control switch ("下ボタンで Skydive を操作") is turned OFF, when consent is revoked, when the receiver disconnects, and on exit; the auth/standby state does not hold any driver handle or service. |
 
 ## 2. Type-level allowlist
 
@@ -114,15 +114,15 @@ Only if steps 3–4 are not available (e.g. the interface is hidden), enable Vie
 
 ## 5. Volume-Up suppression hook safety
 
-The optional Volume-Up suppression is the only keyboard hook in the project:
+The automatic Volume-Up suppression is the only keyboard hook in the project:
 
-- **Opt-in:** `suppress_dji_volume_up` defaults to `false`. The first time the user enables it, the UI shows a confirmation dialog explaining the mechanism.
-- **Installation conditions:** only when suppression is ON, the control switch ("下ボタンで Skydive を操作") is ON and a press would actually be acted on (consented receiver connected), the app is in live GUI mode, and shutdown has not started. There is no separate pause switch. `--self-check`, tests, and the mock fallback use an adapter whose `volume_suppression_gate()` is `None`, so the gate and hook are structurally absent.
+- **Automatic, no setting:** `suppress_dji_volume_up` is always enabled (`true` by default) and is not shown as a setting. It is active only while Skydive can be operated; the settings tab shows only a one-line footnote, with no toggle or confirmation dialog. An older `config.json` containing `false` still deserialises but the app forces `true` on load.
+- **Installation conditions:** only when the control switch ("下ボタンで Skydive を操作") is ON and a press would actually be acted on (consented receiver connected), the app is in live GUI mode, and shutdown has not started. When control is OFF, consent is missing or the receiver is disconnected, the hook is not installed (and is removed if present). There is no separate pause switch. `--self-check`, tests, and the mock fallback use an adapter whose `volume_suppression_gate()` is `None`, so the gate and hook are structurally absent.
 - **Minimal interception:** the low-level keyboard hook callback only acts on `WM_KEYDOWN` with `vkCode == VK_VOLUME_UP (0xAF)` and only returns "handled" when the lock-free gate reports an armed, single-use 120 ms pulse. Every other key and state goes straight to `CallNextHookEx`. There are no locks, allocations, or blocking calls in the callback.
 - **Clean removal:** stopping posts `WM_QUIT` to the dedicated hook thread, joins it, and the thread calls `UnhookWindowsHookEx` when its message loop exits. `Drop` also calls stop. `Shutdown` stops the hook before `on_app_exit()` and logs it.
 - **Not a keylogger:** no key codes are stored, logged, or transmitted except aggregate counters (armed / suppressed / unarmed Volume-Up / LL-before-HID gap).
-- **Antivirus false positives:** antivirus products may flag any `WH_KEYBOARD_LL` usage. With suppression OFF (the default) or `--self-check`, no hook is installed. The only occurrence of `SetWindowsHookExW` in the workspace is `crates/smb-app/src/volume_hook.rs`.
-- **Known limitation:** a real Volume-Up key press inside the same 120 ms window as an armed DJI press could also be suppressed (the UI confirmation says so). The gate consumes one pulse only. Ordering between the HID read and the low-level hook is observed (50 ms proximity) but never delayed or blocked.
+- **Antivirus false positives:** antivirus products may flag any `WH_KEYBOARD_LL` usage. While Skydive operation is not possible (control OFF, consent missing, receiver disconnected) or under `--self-check`, no hook is installed. The only occurrence of `SetWindowsHookExW` in the workspace is `crates/smb-app/src/volume_hook.rs`.
+- **Known limitation:** a real Volume-Up key press inside the same 120 ms window as an armed DJI press could also be suppressed (the settings footnote and docs say so). The gate consumes one pulse only. Ordering between the HID read and the low-level hook is observed (50 ms proximity) but never delayed or blocked.
 
 ## 6. What the tool *does* write (complete list)
 
@@ -169,7 +169,7 @@ Supporting automated tests:
 
 - `smb-core` tests assert every forbidden pair and unknown pairs are rejected and that passive frames cannot be constructed.
 - `smb-dji` unit tests assert the DUML frame builder only produces `(0x00, 0x01)` Get version frames and that no other command constructor exists.
-- `smb-app` tests assert `--self-check`/mock path has no volume gate and that command toggles persist without a hook.
+- `smb-app` tests assert `--self-check`/mock path has no volume gate or hook, that smart-press toggles persist without a hook, and that a legacy `suppress_dji_volume_up = false` is forced to `true` (automatic) on load and reload.
 - `smb-app` integration tests run only against temp config paths and mock backends; they never touch the real registry, PnP, or audio stacks.
 
 Static checks are evidence about this source tree, not a proof of runtime behaviour on every machine. For runtime evidence in this release, see [COMPATIBILITY.md](COMPATIBILITY.md), which separates real-device verification from mock-only coverage.

@@ -71,6 +71,9 @@ jobs:
             throw "smb-app.exe --self-check failed with exit code $($p.ExitCode)"
           }
 
+      # smb-skydive-helper.exe is an optional single-shot CLI / diagnostic tool. The
+      # app's minimal helper mode is embedded in smb-app.exe (--skydive-helper); the
+      # helper crate's self-check is still run so the shared implementation is covered.
       - name: Read-only self-check (smb-skydive-helper)
         shell: pwsh
         run: |
@@ -82,6 +85,19 @@ jobs:
           Write-Host "smb-skydive-helper.exe --self-check exit code: $code"
           if ($code -ne 0) {
             throw "smb-skydive-helper.exe --self-check failed with exit code $code"
+          }
+
+      - name: Single-file check (smb-app.exe copied alone into an empty folder)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP "single-exe-check"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "target\release\smb-app.exe" (Join-Path $dir "smb-app.exe") -Force
+          $p = Start-Process -FilePath (Join-Path $dir "smb-app.exe") -ArgumentList "--self-check" -Wait -PassThru -WindowStyle Hidden
+          Write-Host "single-file smb-app.exe --self-check exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) {
+            throw "single-file smb-app.exe --self-check failed with exit code $($p.ExitCode)"
           }
 
       - name: Upload binaries (workflow artifact)
@@ -149,7 +165,7 @@ jobs:
             gh release upload $tag @assetFiles --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
-            $notes = "Release assets for $tag. Verify downloads against SHA256SUMS.txt. See docs/COMPATIBILITY.md for what is verified on real hardware and what remains unverified."
+            $notes = "Release assets for $tag. smb-app.exe runs on its own as a single file (the minimal Skydive-control helper mode is embedded; it is started as smb-app.exe --skydive-helper when you press Connect). smb-diag.exe (read-only diagnostics) and smb-skydive-helper.exe (optional single-shot CLI for development and diagnostics) are extras. Verify downloads against SHA256SUMS.txt. See docs/COMPATIBILITY.md for what is verified on real hardware and what remains unverified."
             gh release create $tag @assetFiles --verify-tag --title $tag --notes $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }

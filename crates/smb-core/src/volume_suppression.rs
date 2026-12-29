@@ -5,10 +5,10 @@
 //!
 //! The gate is a pure state machine driven by caller-supplied timestamps:
 //!
-//! * [`VolumeSuppressionGate::set_policy`] mirrors the opt-in setting
-//!   (`suppress_dji_volume_up`), the master switch and whether a Skydive-mode
-//!   transmitter is currently effectively attributed for the connected
-//!   receiver.
+//! * [`VolumeSuppressionGate::set_policy`] mirrors the automatic policy
+//!   (`suppress_dji_volume_up`, always enabled and not user-configurable), the
+//!   master switch and whether a Skydive-mode transmitter is currently
+//!   effectively attributed for the connected receiver.
 //! * [`VolumeSuppressionGate::arm`] is called from the fastest path (the HID
 //!   COL01 reader thread, right after decoding the `06 01` press) and arms
 //!   exactly one pulse for a short window (default 120 ms).
@@ -127,8 +127,9 @@ impl VolumeSuppressionGate {
     }
 
     /// Whether all arming preconditions currently hold:
-    /// `suppress_dji_volume_up == true`, `master_enabled == true`, and a
-    /// Skydive-mode transmitter is effectively attributed for the event.
+    /// `suppress_dji_volume_up == true` (automatic, no setting),
+    /// `master_enabled == true`, and a Skydive-mode transmitter is effectively
+    /// attributed for the event.
     pub fn eligible(&self) -> bool {
         self.suppress_enabled.load(Ordering::Acquire)
             && self.master_enabled.load(Ordering::Acquire)

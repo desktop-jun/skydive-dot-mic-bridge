@@ -34,7 +34,7 @@ use smb_dji::duml::ReceiverModel;
 use smb_dji::engine::{BridgeEngine, EngineEvent};
 use smb_skydive::{
     ExecutionMode, HelperEnableOutcome, HelperStatus, IntentRecord, LightSignal, ShortcutSender,
-    ShortcutSpec, SkydiveController, SkydiveUiBackend, StateReport, HELPER_EXE_NAME,
+    ShortcutSpec, SkydiveController, SkydiveUiBackend, StateReport,
 };
 
 use crate::autostart::AutoStartBackend;
@@ -459,10 +459,6 @@ pub enum RuntimeCommand {
     SetSmartSinglePress(bool),
     /// スマート1回押しの ON/OFF を反転する。
     ToggleSmartSinglePress,
-    /// アプリ稼働中の DJI 由来 VK_VOLUME_UP 抑止オプションを設定する。
-    SetSuppressDjiVolumeUp(bool),
-    /// DJI 由来 VK_VOLUME_UP 抑止オプションの ON/OFF を反転する。
-    ToggleSuppressDjiVolumeUp,
     /// Skydive タスク停止（マイク停止とは別操作）。
     StopSkydiveTask,
     /// 自動起動を明示的に設定する（ユーザー操作のみ）。
@@ -615,7 +611,7 @@ pub struct RuntimeWorker<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe
     volume_gate: Option<Arc<VolumeSuppressionGate>>,
     /// 直前にログへ反映した抑止統計（差分ログ用）。
     last_volume_stats: VolumeSuppressionStats,
-    /// 稼働中だけ設置する `WH_KEYBOARD_LL` フック（実機ライブかつ設定 ON 時のみ）。
+    /// 稼働中だけ設置する `WH_KEYBOARD_LL` フック（実機ライブかつ Skydive を操作できる間だけ）。
     #[cfg(windows)]
     volume_hook: Option<VolumeUpHook>,
     /// 終了処理中はフックを再設置しない。
@@ -1106,11 +1102,15 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
 
         // ファイルの `master_enabled` は読まない（このアプリでは常に有効。
         // [`RuntimeWorker::new`] を参照）。
+        // `suppress_dji_volume_up` もユーザー設定にしない。下ボタンで Skydive を
+        // 操作できる間（受信機接続済み＋下ボタン許可済み＋操作 ON）は、設定なしで
+        // 常に自動抑止する。古い config.json に false が残っていてもここで true に戻す。
+        normalized.suppress_dji_volume_up = true;
         self.engine
             .set_double_tap_window_ms(normalized.double_tap_window_ms);
         self.engine
             .set_launch_shortcut_text(normalized.skydive_launch_shortcut.clone());
-        // スマート1回押し（既定 ON）と DJI 音量＋抑止（既定 OFF）を反映する。
+        // スマート1回押し（既定 ON）と自動の音量アップ抑止を反映する。
         self.engine
             .set_smart_single_press(normalized.smart_single_press);
         self.engine
@@ -1197,14 +1197,13 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
 
     /// DJI 音量＋抑止ゲートのポリシー更新・フック設置/解除・統計ログをまとめて行う.
     ///
-    /// - ゲートのポリシー: `suppress_dji_volume_up &&
-    ///   「下ボタンで Skydive を操作が ON で、押下が現在の接続構成で有効に処理される」
-    ///   (fail-closed)`。
+    /// - ゲートのポリシー: `suppress_dji_volume_up`（設定項目ではなく常に true）&&
+    ///   「下ボタンで Skydive を操作」が ON で、押下が現在の接続構成で有効に処理される
+    ///   (fail-closed)。
     /// - `WH_KEYBOARD_LL` フック: 実機ライブアダプタが共有ゲートを公開していて、
-    ///   かつ上と同じ条件のときだけ設置する。抑止の設定を OFF にしたとき、
-    ///   「下ボタンで Skydive を操作」を OFF にしたとき（許可がない・受信機が
-    ///   つながっていないときも同じ）、終了時は必ず `UnhookWindowsHookEx` で解除する。
-    ///   操作が OFF の間はフックが存在しないので、音量＋は普段どおり上がる。
+    ///   かつ上と同じ条件のときだけ設置する。下ボタンで Skydive を操作できない
+    ///   とき（操作 OFF・未許可・受信機未接続）と終了時は必ず `UnhookWindowsHookEx`
+    ///   で解除する。操作できない間はフックが存在しないので、音量＋は普段どおり上がる。
     fn refresh_volume_suppression(&mut self) {
         let Some(gate) = self.volume_gate.clone() else {
             return;
@@ -1237,7 +1236,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                             self.hook_backoff.reset();
                             self.push_log(
                                 false,
-                                "下ボタンの音量アップを防ぐフックを設置しました（WH_KEYBOARD_LL: VK_VOLUME_UP の押下のみ判定し、他キーは即時素通し）",
+                                "音量アップの自動抑止フックを設置しました（WH_KEYBOARD_LL: VK_VOLUME_UP の押下のみ判定し、他キーは即時素通し）",
                             );
                         }
                         Err(err) => {
@@ -1253,7 +1252,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 self.stop_volume_hook();
                 self.push_log(
                     false,
-                    "下ボタンの音量アップを防ぐフックを解除しました（UnhookWindowsHookEx）",
+                    "音量アップの自動抑止フックを解除しました（UnhookWindowsHookEx）",
                 );
             }
         }
@@ -1614,32 +1613,6 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 let next = !self.engine.config().smart_single_press;
                 self.handle_command(RuntimeCommand::SetSmartSinglePress(next));
             }
-            RuntimeCommand::SetSuppressDjiVolumeUp(enabled) => {
-                let was_enabled = self.engine.config().suppress_dji_volume_up;
-                let mut config = self.engine.config().clone();
-                config.suppress_dji_volume_up = enabled;
-                self.apply_config(config);
-                self.persist_config();
-                if enabled && !was_enabled {
-                    self.push_log(
-                        false,
-                        "「下ボタンの音量アップを防ぐ」を ON にしました（仕組み: アプリ稼働中かつ Skydive モードの TX が有効なときだけ、DJI受信機の下部リンク押下で HID COL01 が送る VK_VOLUME_UP を、押下直後 120ms の有効窓で 1 回だけ抑止します。通常モードの TX や他社キーボードの音量＋は素通しします。この設定の OFF・「下ボタンで Skydive を操作」の OFF・アプリ終了時は WH_KEYBOARD_LL フックを自動解除し、副作用は残りません）",
-                    );
-                } else {
-                    self.push_log(
-                        false,
-                        if enabled {
-                            "「下ボタンの音量アップを防ぐ」を ON にしました"
-                        } else {
-                            "「下ボタンの音量アップを防ぐ」を OFF にしました（フックを解除し、Windows の音量＋は通常どおり動作します）"
-                        },
-                    );
-                }
-            }
-            RuntimeCommand::ToggleSuppressDjiVolumeUp => {
-                let next = !self.engine.config().suppress_dji_volume_up;
-                self.handle_command(RuntimeCommand::SetSuppressDjiVolumeUp(next));
-            }
             RuntimeCommand::StopSkydiveTask => {
                 let result = self.engine.target_mut().stop_task();
                 self.push_log(
@@ -1799,9 +1772,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                         (true, text)
                     }
                     HelperEnableOutcome::NotFound => {
-                        let text = format!(
-                            "{HELPER_EXE_NAME} が smb-app.exe と同じフォルダにありません。ビルド成果物を同じフォルダへ置いてから、もう一度お試しください。"
-                        );
+                        let text = "このアプリ自身の実行ファイルが見つからないため、Skydive 操作ヘルパーを起動できませんでした。アプリを再起動してから、もう一度お試しください。".to_string();
                         self.helper_notice = Some(text.clone());
                         (true, text)
                     }
@@ -1841,7 +1812,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 if had_hook {
                     self.push_log(
                         false,
-                        "下ボタンの音量アップを防ぐフックを解除しました（UnhookWindowsHookEx: アプリ終了）",
+                        "音量アップの自動抑止フックを解除しました（UnhookWindowsHookEx: アプリ終了）",
                     );
                 }
                 self.push_log(
@@ -3274,7 +3245,10 @@ mod tests {
     fn cancelled_notfound_rejected_and_failed_helper_attempts_stay_disconnected_with_guidance() {
         let cases = [
             (HelperEnableOutcome::Cancelled, "キャンセル"),
-            (HelperEnableOutcome::NotFound, "smb-skydive-helper.exe"),
+            (
+                HelperEnableOutcome::NotFound,
+                "このアプリ自身の実行ファイル",
+            ),
             (
                 HelperEnableOutcome::Rejected("identity mismatch".to_string()),
                 "identity mismatch",
@@ -4635,7 +4609,7 @@ mod tests {
     }
 
     #[test]
-    fn smart_single_press_and_volume_suppression_toggles_persist_without_hook_in_mock_path() {
+    fn smart_single_press_toggles_persist_and_volume_suppression_is_automatic_in_mock_path() {
         let dir = TempDir::new("c4-toggles");
         let mut worker = worker_with(
             MockUi::idle(),
@@ -4644,19 +4618,14 @@ mod tests {
             dir.config_path(),
         );
 
-        // 既定値: スマート1回押し ON / DJI 音量＋抑止 OFF。
+        // 既定値: スマート1回押し ON / 音量アップ抑止は設定なしで自動（常に true）。
         assert!(worker.snapshot().settings.smart_single_press);
-        assert!(!worker.snapshot().settings.suppress_dji_volume_up);
         assert!(worker
             .snapshot()
             .settings
             .smart_single_press_text()
             .contains("ON"));
-        assert!(worker
-            .snapshot()
-            .settings
-            .suppress_dji_volume_up_text()
-            .contains("OFF"));
+        assert!(worker.engine().config().suppress_dji_volume_up);
 
         // スマート1回押し: UI トグルで即時反映・エンジン設定・永続化。
         worker.handle_command(RuntimeCommand::ToggleSmartSinglePress);
@@ -4677,40 +4646,25 @@ mod tests {
         assert!(loaded.config.smart_single_press);
 
         // モック・自己チェック経路のアダプタは共有ゲートを公開しないため、
-        // オプションを ON にしても WH_KEYBOARD_LL フックは一切設置されない。
+        // 自動抑止が有効でも WH_KEYBOARD_LL フックは一切設置されない。
         assert!(worker.volume_gate.is_none());
         assert!(!worker.volume_hook_active());
 
-        worker.handle_command(RuntimeCommand::ToggleSuppressDjiVolumeUp);
-        assert!(worker.snapshot().settings.suppress_dji_volume_up);
+        // 古い config.json に suppress_dji_volume_up: false が残っていても、
+        // 再読み込みで自動抑止（true）へ強制される。
+        let legacy = AppConfig {
+            smart_single_press: true,
+            suppress_dji_volume_up: false,
+            ..AppConfig::default()
+        };
+        storage::save_config(&dir.config_path(), &legacy).expect("save legacy config");
+        worker.handle_command(RuntimeCommand::ReloadConfig);
         assert!(worker.engine().config().suppress_dji_volume_up);
-        assert!(worker
-            .snapshot()
-            .settings
-            .suppress_dji_volume_up_text()
-            .contains("ON"));
         assert!(!worker.volume_hook_active());
-        assert!(worker.snapshot().log.iter().any(|entry| entry
-            .message
-            .contains("「下ボタンの音量アップを防ぐ」を ON")));
-        assert!(worker
-            .snapshot()
-            .log
-            .iter()
-            .any(|entry| entry.message.contains("他社キーボード")));
-        let loaded = storage::load_config(&dir.config_path());
-        assert!(loaded.config.suppress_dji_volume_up);
-
-        worker.handle_command(RuntimeCommand::SetSuppressDjiVolumeUp(false));
-        assert!(!worker.snapshot().settings.suppress_dji_volume_up);
-        assert!(!worker.engine().config().suppress_dji_volume_up);
-        assert!(!worker.volume_hook_active());
-        let loaded = storage::load_config(&dir.config_path());
-        assert!(!loaded.config.suppress_dji_volume_up);
     }
 
     #[test]
-    fn reload_config_applies_smart_single_press_and_volume_suppression() {
+    fn reload_config_applies_smart_single_press_and_forces_automatic_volume_suppression() {
         let dir = TempDir::new("c4-reload");
         let mut worker = worker_with(
             MockUi::idle(),
@@ -4720,14 +4674,13 @@ mod tests {
         );
         let config = AppConfig {
             smart_single_press: false,
-            suppress_dji_volume_up: true,
+            suppress_dji_volume_up: false,
             ..AppConfig::default()
         };
         storage::save_config(&dir.config_path(), &config).expect("save config");
 
         worker.handle_command(RuntimeCommand::ReloadConfig);
         assert!(!worker.snapshot().settings.smart_single_press);
-        assert!(worker.snapshot().settings.suppress_dji_volume_up);
         assert!(!worker.engine().config().smart_single_press);
         assert!(worker.engine().config().suppress_dji_volume_up);
         assert!(!worker.volume_hook_active());
