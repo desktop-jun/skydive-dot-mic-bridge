@@ -57,9 +57,17 @@
   ["診断・ログを開く", "Open diagnostics and logs", "打开诊断和日志", "開啟診斷與記錄"],
   ["匿名診断レポート保存", "Export anonymized diagnostic report", "导出匿名诊断报告", "匯出匿名診斷報告"],
   ["終了", "Exit", "退出", "結束"],
-  ["不明な引数です: {}", "Unknown argument: {}", "未知参数：{}", "未知參數：{}"],
   ["起動の準備に失敗しました: {}", "Setup failed: {}", "启动准备失败：{}", "啟動準備失敗：{}"],
   ["GUI の起動に失敗しました: {}", "Could not start the app: {}", "无法启动应用：{}", "無法啟動應用程式：{}"],
   ["最後に押したとき: {} → {}。", "Last press: {} → {}.", "上次按键：{} → {}。", "上次按鍵：{} → {}。"],
-  ["最後に押したとき: {} → {}（Dry-Run）。", "Last press: {} → {} (dry run).", "上次按键：{} → {}（试运行）。", "上次按鍵：{} → {}（試執行）。"]
+  ["最後に押したとき: {} → {}（Dry-Run）。", "Last press: {} → {} (dry run).", "上次按键：{} → {}（试运行）。", "上次按鍵：{} → {}（試執行）。"],
+  ["不明な引数です:", "Unknown argument:", "未知参数：", "未知參數："],
+  ["--skydive-helper: 引数が正しくありません", "--skydive-helper: Invalid arguments.", "--skydive-helper: 参数无效。", "--skydive-helper: 參數無效。"],
+  ["--skydive-helper: Skydive の画面を読み取る準備ができませんでした", "--skydive-helper: Could not initialize Skydive screen access.", "--skydive-helper: 无法初始化 Skydive 界面读取功能。", "--skydive-helper: 無法初始化 Skydive 畫面讀取功能。"],
+  ["--skydive-helper: 接続相手の確認に失敗しました", "--skydive-helper: Could not verify the peer.", "--skydive-helper: 无法验证连接方。", "--skydive-helper: 無法驗證連線對象。"],
+  ["--skydive-helper: アプリとの接続を確立できませんでした", "--skydive-helper: Could not connect to the app.", "--skydive-helper: 无法连接到应用。", "--skydive-helper: 無法連線至應用程式。"],
+  ["self-check 中に Skydive 操作ヘルパーが接続されました（self-check は有効化しません）", "Unexpected helper connection during self-check.", "自检时意外连接了辅助程序。", "自我檢查時意外連接了輔助程式。"],
+  ["スナップショットのログが空です", "The snapshot log is empty.", "快照日志为空。", "快照記錄為空。"],
+  ["自動起動の状態が変化しました（書き込まれるべきではありません）", "Autostart changed during a read-only check.", "只读检查期间自动启动状态发生了变化。", "唯讀檢查期間自動啟動狀態發生變化。"],
+  ["Skydive Mic Bridge - Windows 11 軽量トレイ常駐アプリ\n\n使い方:\n  smb-app                 トレイ常駐ダッシュボードを起動します\n  smb-app --self-check    GUI を表示せず、設定初期化・読み取り専用スナップショット\n                          構築・安全終了パスだけを実行して終了します（exit 0）\n  smb-app --help          このヘルプを表示します\n  smb-app --version       バージョンを表示します\n\n（--skydive-helper は内部用です。通常は使いません。）\n\n安全上の約束:\n  - 起動・終了・操作の ON/OFF のいずれでも DJI 機器設定、Windows ドライバー、\n    Windows オーディオ設定・既定マイクを変更しません。\n  - Windows 起動時の自動起動は初期 OFF です。ユーザーが ON にした時だけ\n    HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run を更新します。\n  - 未確認の機能は「動作済み」と表示せず、CapabilityMatrix に従って\n    未確認・未バインド・状態不明をそのまま表示します。\n", "Skydive Mic Bridge for Windows 11\n\n  smb-app                 Start the tray app and dashboard\n  smb-app --self-check    Run a read-only check without opening the dashboard\n  smb-app --help          Show help\n  smb-app --version       Show version\n\n--skydive-helper is for internal use only.\n\nThe app leaves DJI device settings, drivers, Windows audio settings and\nthe default mic unchanged. Start at sign-in is off by default and uses\nthe HKCU Run entry only when enabled. Unverified features are marked as such.\n", "Skydive Mic Bridge 适用于 Windows 11\n\n  smb-app                 启动托盘应用并打开主页\n  smb-app --self-check    运行只读自检，不打开主页\n  smb-app --help          显示帮助\n  smb-app --version       显示版本\n\n--skydive-helper 仅供内部使用。\n\n本应用不会更改 DJI 设备设置、驱动程序、Windows 音频设置或默认麦克风。\n登录时自动启动默认关闭，启用时才会写入 HKCU Run。未验证的功能会明确标注。\n", "Skydive Mic Bridge 適用於 Windows 11\n\n  smb-app                 啟動系統匣應用程式並開啟首頁\n  smb-app --self-check    執行唯讀自我檢查，不開啟首頁\n  smb-app --help          顯示說明\n  smb-app --version       顯示版本\n\n--skydive-helper 僅供內部使用。\n\n本應用程式不會變更 DJI 裝置設定、驅動程式、Windows 音訊設定或預設麥克風。\n登入時自動啟動預設關閉，啟用時才會寫入 HKCU Run。未驗證的功能會明確標示。\n"]
 ]

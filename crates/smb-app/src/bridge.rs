@@ -1375,7 +1375,10 @@ mod tests {
                 assert_ne!(m.status.headline, ja.status.headline);
                 assert_ne!(m.status.next_press, ja.status.next_press);
                 let feedback = m.feedback.unwrap();
-                assert_ne!(feedback.message, s.last_feedback.as_ref().unwrap().message_ja);
+                assert_ne!(
+                    feedback.message,
+                    s.last_feedback.as_ref().unwrap().message_ja
+                );
             }
             let page = page_for(lang);
             assert!(page.contains(&format!("<html lang=\"{}\">", lang.tag())));
