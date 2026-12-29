@@ -2,7 +2,7 @@
 //!
 //! # Safety contract
 //!
-//! * **Zero-driver HID**: the DJI receiver's COL01 collection
+//! * **Zero-driver HID**: the DJI receiver's Consumer Control collection
 //!   (Usage Page `0x000C`, Usage `0x0001`) is opened read-only
 //!   (`GENERIC_READ` with `FILE_SHARE_READ | FILE_SHARE_WRITE`). No output or
 //!   feature report is ever written to it.
@@ -12,9 +12,9 @@
 //!   allow-listed read-only `Get version` request
 //!   ([`AllowlistedCommandFrame`]).
 //! * **Device isolation**: only HID collections whose device interface path
-//!   carries `vid_2ca3` (and whose USB vendor/product ids match the supported
-//!   DJI receivers) are opened. Unrelated keyboards and mice are never read.
-//! * **Fail-closed hand-off**: COL01 reports carry no transmitter slot. The
+//!   carries the DJI vendor ID and whose HID attributes match that vendor
+//!   are considered. The input descriptor must advertise Volume Increment.
+//! * **Fail-closed hand-off**: Consumer Control reports carry no transmitter slot. The
 //!   [`RawButtonEvent`] produced here has `tx_slot: None`; the bridge engine
 //!   only accepts it when a single verified transmitter is present (or an
 //!   explicit receiver-level manual binding exists) and otherwise denies it.
@@ -35,7 +35,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
-    HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, PHIDP_PREPARSED_DATA,
+    HidP_GetCaps, HidP_GetSpecificButtonCaps, HidP_GetUsages, HidP_Input, HidP_MaxUsageListLength,
+    HIDD_ATTRIBUTES, HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_SUCCESS, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, HANDLE, HWND, WAIT_OBJECT_0,
@@ -53,19 +54,21 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use smb_core::event::{ButtonKind, EventEvidence, RawButtonAction, RawButtonEvent};
 use smb_core::safety::AllowlistedCommandFrame;
 use smb_core::volume_suppression::{monotonic_now_ms, VolumeSuppressionGate};
-use smb_core::DJI_VENDOR_ID;
+use smb_core::{parse_device_id, DJI_VENDOR_ID};
 
 use crate::adapter::{AdapterError, AdapterEvent, EventWaker, ReceiverAdapter};
 use crate::bulk::{probe_bulk_access, BulkAccessStatus, BulkMonitor, WinUsbBulkReader};
 use crate::duml::build_get_version_v2;
 
-/// Receiver product ids that expose the zero-driver COL01 collection.
+/// Known receiver product IDs. Other DJI products can also expose Consumer Control.
 pub const SUPPORTED_RECEIVER_PIDS: [u16; 3] = [0x4015, 0x4115, 0x4011];
 
 /// Usage page of the COL01 consumer control collection.
 pub const COL01_USAGE_PAGE: u16 = 0x000C;
 /// Usage of the COL01 consumer control collection.
 pub const COL01_USAGE: u16 = 0x0001;
+/// Consumer Control Volume Increment button usage.
+pub const VOLUME_INCREMENT_USAGE: u16 = 0x00E9;
 /// HID report id carrying the lower link button (Consumer: Volume Increment).
 pub const COL01_REPORT_ID: u8 = 0x06;
 /// Payload byte for a pressed Volume Increment button.
@@ -83,19 +86,18 @@ const BULK_REPROBE_DELAY: Duration = Duration::from_millis(1500);
 const BULK_SESSION_RETRIES: u32 = 3;
 /// Pause before the PnP lookup is tried again after it failed itself.
 const BULK_ENUMERATION_RETRY_DELAY: Duration = Duration::from_secs(30);
-const HID_READ_BUFFER_LEN: usize = 64;
 const BULK_READ_BUFFER_LEN: usize = 4096;
 
 /// Returns `true` when the HID device interface path identifies a DJI
 /// receiver (`vid_2ca3` token) and not some other HID device.
 pub fn is_dji_hid_path(device_path: &str) -> bool {
-    let lower = device_path.to_ascii_lowercase();
-    lower.match_indices("vid_2ca3").any(|(start, _)| {
-        let rest = &lower[start + "vid_2ca3".len()..];
-        // USB ids in HID interface paths are `&`-separated tokens
-        // (`hid#vid_2ca3&pid_4015&mi_03&col01#...`).
-        rest.starts_with('&')
-    })
+    let Some((_, hardware_id)) = device_path.split_once('#') else {
+        return false;
+    };
+    let Some((hardware_id, _)) = hardware_id.split_once('#') else {
+        return false;
+    };
+    parse_device_id(hardware_id).is_some_and(|id| id.is_dji())
 }
 
 /// Decode one COL01 input report and update the latched pressed state.
@@ -429,20 +431,6 @@ impl Col01Session {
     }
 }
 
-/// Diagnostic text for a report that did not produce a button press although
-/// it is not the ordinary release (`06 00`).
-fn unexpected_report_detail(report: &[u8]) -> Option<String> {
-    if report.len() >= 2 && report[0] == COL01_REPORT_ID && report[1] == 0x00 {
-        return None;
-    }
-    let bytes: Vec<String> = report.iter().take(16).map(|b| format!("{b:02X}")).collect();
-    Some(format!(
-        "COL01 の想定外の入力レポート（{} バイト）: {}",
-        report.len(),
-        bytes.join(" ")
-    ))
-}
-
 impl Drop for Col01Session {
     fn drop(&mut self) {
         unsafe {
@@ -460,9 +448,77 @@ unsafe fn wide_null(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Query USB vendor/product ids and top-level usage of a HID interface path.
-/// Opens the path with zero desired access (metadata only).
-unsafe fn query_collection_identity(path: &str) -> Option<(HIDD_ATTRIBUTES, HIDP_CAPS)> {
+struct PreparsedData(PHIDP_PREPARSED_DATA);
+
+impl Drop for PreparsedData {
+    fn drop(&mut self) {
+        // SAFETY: the collection metadata returned this owned allocation.
+        unsafe {
+            let _ = HidD_FreePreparsedData(self.0);
+        }
+    }
+}
+
+impl PreparsedData {
+    /// Which input report IDs contain Volume Increment. A report containing
+    /// other Consumer Control usages alone cannot release the button.
+    fn volume_increment_report_ids(&self, caps: &HIDP_CAPS) -> Vec<u8> {
+        let mut count = caps.NumberInputButtonCaps;
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut buttons = vec![HIDP_BUTTON_CAPS::default(); usize::from(count)];
+        // SAFETY: the buffer holds NumberInputButtonCaps entries, and the
+        // preparsed data and caps belong to this collection.
+        let status = unsafe {
+            HidP_GetSpecificButtonCaps(
+                HidP_Input,
+                COL01_USAGE_PAGE,
+                0,
+                VOLUME_INCREMENT_USAGE,
+                buttons.as_mut_ptr(),
+                &mut count,
+                self.0,
+            )
+        };
+        if status != HIDP_STATUS_SUCCESS {
+            return Vec::new();
+        }
+        buttons.truncate(usize::from(count));
+        buttons.iter().map(|button| button.ReportID).collect()
+    }
+}
+
+/// Query the identity and parser data of an open HID collection.
+unsafe fn query_collection_identity(
+    handle: HANDLE,
+) -> Option<(HIDD_ATTRIBUTES, HIDP_CAPS, PreparsedData)> {
+    let mut attributes = HIDD_ATTRIBUTES {
+        Size: size_of::<HIDD_ATTRIBUTES>() as u32,
+        ..Default::default()
+    };
+    if !HidD_GetAttributes(handle, &mut attributes).as_bool() {
+        return None;
+    }
+    let mut preparsed = PHIDP_PREPARSED_DATA::default();
+    if !HidD_GetPreparsedData(handle, &mut preparsed).as_bool() || preparsed.0 == 0 {
+        return None;
+    }
+    let preparsed = PreparsedData(preparsed);
+    let mut caps = HIDP_CAPS::default();
+    (HidP_GetCaps(preparsed.0, &mut caps) == HIDP_STATUS_SUCCESS)
+        .then_some((attributes, caps, preparsed))
+}
+
+fn is_dji_consumer_control(attributes: &HIDD_ATTRIBUTES, caps: &HIDP_CAPS) -> bool {
+    attributes.VendorID == DJI_VENDOR_ID
+        && caps.UsagePage == COL01_USAGE_PAGE
+        && caps.Usage == COL01_USAGE
+        && caps.InputReportByteLength > 0
+}
+
+/// Identify a candidate via a zero-access handle before opening it for reads.
+unsafe fn probe_consumer_control(path: &str) -> Option<bool> {
     let wide = wide_null(path);
     let handle = CreateFileW(
         PCWSTR(wide.as_ptr()),
@@ -474,31 +530,101 @@ unsafe fn query_collection_identity(path: &str) -> Option<(HIDD_ATTRIBUTES, HIDP
         HANDLE::default(),
     )
     .ok()?;
-    let mut attributes = HIDD_ATTRIBUTES {
-        Size: size_of::<HIDD_ATTRIBUTES>() as u32,
-        ..Default::default()
-    };
-    let attributes_ok = HidD_GetAttributes(handle, &mut attributes).as_bool();
-    let mut preparsed = PHIDP_PREPARSED_DATA::default();
-    let preparsed_ok = HidD_GetPreparsedData(handle, &mut preparsed).as_bool();
-    let caps = if preparsed_ok {
-        let mut caps = HIDP_CAPS::default();
-        let status = HidP_GetCaps(preparsed, &mut caps);
-        let _ = HidD_FreePreparsedData(preparsed);
-        if status == HIDP_STATUS_SUCCESS {
-            Some(caps)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let supported = query_collection_identity(handle).map(|(attributes, caps, preparsed)| {
+        is_dji_consumer_control(&attributes, &caps)
+            && !preparsed.volume_increment_report_ids(&caps).is_empty()
+    });
     let _ = CloseHandle(handle);
-    if attributes_ok {
-        caps.map(|caps| (attributes, caps))
-    } else {
-        None
+    supported
+}
+
+struct ConsumerControlDecoder {
+    preparsed: PreparsedData,
+    volume_report_ids: Vec<u8>,
+    usages: Vec<u16>,
+    pressed_reports: BTreeSet<u8>,
+    legacy_report_padding: bool,
+}
+
+impl ConsumerControlDecoder {
+    fn new(preparsed: PreparsedData, caps: &HIDP_CAPS, device: smb_core::DeviceId) -> Option<Self> {
+        let volume_report_ids = preparsed.volume_increment_report_ids(caps);
+        // SAFETY: the parser data is live and belongs to this collection.
+        let usage_capacity =
+            unsafe { HidP_MaxUsageListLength(HidP_Input, COL01_USAGE_PAGE, preparsed.0) };
+        if volume_report_ids.is_empty() || usage_capacity == 0 {
+            return None;
+        }
+        Some(Self {
+            preparsed,
+            volume_report_ids,
+            usages: vec![0; usage_capacity as usize],
+            pressed_reports: BTreeSet::new(),
+            legacy_report_padding: device.hid_button_verified_on_hardware(),
+        })
     }
+
+    fn rising_edge(&mut self, report: &mut [u8], len: usize) -> bool {
+        if len != report.len() && !pad_legacy_report(report, len, self.legacy_report_padding) {
+            return false;
+        }
+        let Some(&report_id) = report.first() else {
+            return false;
+        };
+        if !self.volume_report_ids.contains(&report_id) {
+            return false;
+        }
+        let mut count = self.usages.len() as u32;
+        // SAFETY: report and usage storage both remain live during the call.
+        let status = unsafe {
+            HidP_GetUsages(
+                HidP_Input,
+                COL01_USAGE_PAGE,
+                0,
+                self.usages.as_mut_ptr(),
+                &mut count,
+                self.preparsed.0,
+                report,
+            )
+        };
+        if status != HIDP_STATUS_SUCCESS {
+            return false;
+        }
+        let usages = self.usages.get(..count as usize);
+        update_volume_increment_latch(&mut self.pressed_reports, report_id, usages)
+    }
+}
+
+/// Some known receivers report two meaningful bytes in a three-byte HID
+/// buffer. Normalise only that observed prefix to the parser's required size.
+fn pad_legacy_report(report: &mut [u8], len: usize, known_receiver: bool) -> bool {
+    if !known_receiver
+        || len != 2
+        || report.len() != 3
+        || report[0] != COL01_REPORT_ID
+        || !matches!(report[1], 0 | COL01_VOLUME_INCREMENT_PRESSED)
+    {
+        return false;
+    }
+    report[2] = 0;
+    true
+}
+
+fn update_volume_increment_latch(
+    pressed_reports: &mut BTreeSet<u8>,
+    report_id: u8,
+    usages: Option<&[u16]>,
+) -> bool {
+    let Some(usages) = usages else {
+        return false;
+    };
+    if !usages.contains(&VOLUME_INCREMENT_USAGE) {
+        pressed_reports.remove(&report_id);
+        return false;
+    }
+    let rising = pressed_reports.is_empty();
+    pressed_reports.insert(report_id);
+    rising
 }
 
 /// What one HID lookup found among the present DJI HID collections.
@@ -580,15 +706,11 @@ fn enumerate_col01_paths(known: &BTreeSet<String>) -> HidLookup {
             if !needs_identity_query(&path, known) {
                 continue;
             }
-            let Some((attributes, caps)) = query_collection_identity(&path) else {
+            let Some(is_col01) = probe_consumer_control(&path) else {
                 // Not readable right now (for example still starting):
                 // neither kind is remembered, so it is asked again later.
                 continue;
             };
-            let is_col01 = attributes.VendorID == DJI_VENDOR_ID
-                && SUPPORTED_RECEIVER_PIDS.contains(&attributes.ProductID)
-                && caps.UsagePage == COL01_USAGE_PAGE
-                && caps.Usage == COL01_USAGE;
             if is_col01 {
                 out.col01.push(path);
             } else {
@@ -600,7 +722,7 @@ fn enumerate_col01_paths(known: &BTreeSet<String>) -> HidLookup {
     out
 }
 
-fn open_col01_session(path: &str) -> Option<Col01Session> {
+fn open_col01_session(path: &str) -> Option<(Col01Session, ConsumerControlDecoder)> {
     unsafe {
         let wide = wide_null(path);
         let handle = CreateFileW(
@@ -624,14 +746,20 @@ fn open_col01_session(path: &str) -> Option<Col01Session> {
                 return None;
             }
         };
-        let report_len = query_collection_identity(path)
-            .map_or(0, |(_, caps)| usize::from(caps.InputReportByteLength));
-        Some(Col01Session {
+        let mut session = Col01Session {
             handle,
             event,
             path: path.to_string(),
-            buffer_len: report_len.max(HID_READ_BUFFER_LEN),
-        })
+            buffer_len: 0,
+        };
+        let (attributes, caps, preparsed) = query_collection_identity(handle)?;
+        if !is_dji_consumer_control(&attributes, &caps) {
+            return None;
+        }
+        let device = smb_core::DeviceId::new(attributes.VendorID, attributes.ProductID);
+        let decoder = ConsumerControlDecoder::new(preparsed, &caps, device)?;
+        session.buffer_len = usize::from(caps.InputReportByteLength);
+        Some((session, decoder))
     }
 }
 
@@ -646,6 +774,7 @@ fn open_col01_session(path: &str) -> Option<Col01Session> {
 /// hardware yet, so a hold is not distinguished from a short press here.
 fn reader_worker(
     session: Col01Session,
+    mut decoder: ConsumerControlDecoder,
     state: Arc<Mutex<LiveState>>,
     stop: Arc<StopEvent>,
     gate: Arc<VolumeSuppressionGate>,
@@ -655,7 +784,6 @@ fn reader_worker(
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
-    let mut pressed = false;
     let mut generation = 0u64;
     let mut buffer = vec![0u8; session.buffer_len];
     loop {
@@ -668,11 +796,11 @@ fn reader_worker(
                     .unwrap_or_default();
                 if current != generation {
                     generation = current;
-                    pressed = false;
+                    decoder.pressed_reports.clear();
                 }
-                if decode_col01_report(&buffer[..len], &mut pressed) {
+                if decoder.rising_edge(&mut buffer, len) {
                     // Fastest path for the optional DJI volume-up suppression:
-                    // arm one pulse the instant the `06 01` rising edge is
+                    // arm one pulse the instant the Volume Increment edge is
                     // read, before the event is queued for the runtime loop.
                     // `arm` is lock-free and only arms while the gate policy
                     // says "suppress ON && master ON && Skydive effective" and
@@ -687,14 +815,6 @@ fn reader_worker(
                             action: RawButtonAction::ShortPress,
                             timestamp_ms,
                             evidence: EventEvidence::Hid,
-                        });
-                    }
-                    wake(&state);
-                } else if let Some(detail) = unexpected_report_detail(&buffer[..len]) {
-                    if let Ok(mut guard) = state.lock() {
-                        guard.events.push_back(AdapterEvent::ProtocolUnknown {
-                            rx_instance_id: Some(session.path.clone()),
-                            detail,
                         });
                     }
                     wake(&state);
@@ -758,7 +878,7 @@ fn hid_supervisor(
         other.retain(|path| lookup.present.contains(path));
         let mut opened = false;
         for path in lookup.col01 {
-            let Some(session) = open_col01_session(&path) else {
+            let Some((session, decoder)) = open_col01_session(&path) else {
                 continue;
             };
             if let Ok(mut guard) = state.lock() {
@@ -777,6 +897,7 @@ fn hid_supervisor(
                 .spawn(move || {
                     reader_worker(
                         session,
+                        decoder,
                         reader_state,
                         reader_stop,
                         reader_gate,
@@ -1215,11 +1336,71 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_reports_are_described() {
-        assert!(unexpected_report_detail(&[0x06, 0x00]).is_none());
-        for report in [&[0x06, 0x01][..], &[0x06, 0x02], &[0x01, 0x00], &[0x06]] {
-            assert!(unexpected_report_detail(report).is_some(), "{report:?}");
+    fn volume_increment_edges_ignore_repeat_and_unrelated_reports() {
+        let mut held = BTreeSet::new();
+        let volume_up = [VOLUME_INCREMENT_USAGE];
+        let volume_down = [0x00EA];
+        assert!(!update_volume_increment_latch(
+            &mut held,
+            9,
+            Some(&volume_down)
+        ));
+        assert!(update_volume_increment_latch(
+            &mut held,
+            9,
+            Some(&volume_up)
+        ));
+        assert!(!update_volume_increment_latch(&mut held, 9, None));
+        assert!(!update_volume_increment_latch(
+            &mut held,
+            4,
+            Some(&volume_down)
+        ));
+        assert!(!update_volume_increment_latch(
+            &mut held,
+            9,
+            Some(&volume_up)
+        ));
+        assert!(!update_volume_increment_latch(&mut held, 9, Some(&[])));
+        assert!(update_volume_increment_latch(
+            &mut held,
+            9,
+            Some(&volume_up)
+        ));
+    }
+
+    #[test]
+    fn consumer_control_filter_uses_vendor_and_usage_instead_of_product_id() {
+        let mut caps = HIDP_CAPS {
+            UsagePage: COL01_USAGE_PAGE,
+            Usage: COL01_USAGE,
+            InputReportByteLength: 3,
+            ..Default::default()
+        };
+        let mut id = HIDD_ATTRIBUTES {
+            VendorID: DJI_VENDOR_ID,
+            ..Default::default()
+        };
+        for pid in [0x4015, 0x4011, 0x4115, 0x4010, 0x42FE] {
+            id.ProductID = pid;
+            assert!(is_dji_consumer_control(&id, &caps));
         }
+        id.VendorID = 0x1234;
+        assert!(!is_dji_consumer_control(&id, &caps));
+        id.VendorID = DJI_VENDOR_ID;
+        caps.Usage = 0x02;
+        assert!(!is_dji_consumer_control(&id, &caps));
+    }
+
+    #[test]
+    fn short_legacy_prefix_is_only_normalised_for_verified_hardware() {
+        let mut report = [0x06, 0x01, 0xA5];
+        assert!(!pad_legacy_report(&mut report, 2, false));
+        assert!(!pad_legacy_report(&mut report, 1, true));
+        assert!(pad_legacy_report(&mut report, 2, true));
+        assert_eq!(report, [0x06, 0x01, 0]);
+        assert!(pad_legacy_report(&mut [0x06, 0x00, 0xFF], 2, true));
+        assert!(!pad_legacy_report(&mut [0x07, 0x01, 0], 2, true));
     }
 
     #[test]

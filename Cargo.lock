@@ -1126,7 +1126,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "smb-app"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "smb-core"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "smb-diag"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "clap",
  "serde",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "smb-dji"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "smb-core",
  "windows 0.56.0",
@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "smb-skydive"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "smb-skydive-helper"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",

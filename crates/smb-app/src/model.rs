@@ -192,10 +192,12 @@ impl DiagnosticMode {
 /// 受信機の種類区分（VID/PID からの判定。機種名の確定とは別）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RxKind {
-    /// 標準 RX（2CA3:4015 / 4115, MI_04）。
+    /// 標準 RX（2CA3:4015、Mic Mini 2S で実機確認）。
     Standard,
     /// モバイル RX（2CA3:4011, MI_06）。
     Mobile,
+    /// DJI の Consumer Control 互換に基づく受信機。実機動作は未検証。
+    CompatibleDji,
     /// 判定できない / 未確認。
     #[default]
     Unknown,
@@ -204,22 +206,23 @@ pub enum RxKind {
 impl RxKind {
     /// インスタンス ID から区分する。判定できない場合は `Unknown`。
     pub fn from_instance_id(instance_id: &str) -> Self {
-        let upper = instance_id.to_ascii_uppercase();
-        let has = |needle: &str| upper.contains(needle);
-        if has("PID_4015") || has("PID_4115") || has(":4015:") || has(":4115:") {
-            Self::Standard
-        } else if has("PID_4011") || has(":4011:") {
-            Self::Mobile
-        } else {
-            Self::Unknown
+        use smb_core::{parse_device_id, RxKind as UsbKind};
+        match parse_device_id(instance_id).filter(|device| device.is_dji()) {
+            Some(device) => match device.kind() {
+                UsbKind::StandardRx4015 => Self::Standard,
+                UsbKind::MobileRx4011 => Self::Mobile,
+                _ => Self::CompatibleDji,
+            },
+            None => Self::Unknown,
         }
     }
 
     /// 表示ラベル。
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Standard => "標準RX (Standard RX, 2CA3:4015/4115, MI_04)",
-            Self::Mobile => "モバイルRX (Mobile RX, 2CA3:4011, MI_06)",
+            Self::Standard => "標準RX (Mic Mini 2S、2CA3:4015、実機確認済み)",
+            Self::Mobile => "モバイルRX (Mic Mini 2S、2CA3:4011、実機確認済み)",
+            Self::CompatibleDji => "DJI 互換レシーバー (HID、実機未検証)",
             Self::Unknown => "RX種別: 未確認",
         }
     }
@@ -2089,13 +2092,17 @@ mod tests {
         );
         assert_eq!(
             RxKind::from_instance_id("USB\\VID_2CA3&PID_4115&MI_04\\x"),
-            RxKind::Standard
+            RxKind::CompatibleDji
         );
         assert_eq!(
             RxKind::from_instance_id("usb:vid_2ca3:pid_4011:mi_06"),
             RxKind::Mobile
         );
         assert_eq!(RxKind::from_instance_id("mock-rx-1"), RxKind::Unknown);
+        assert_eq!(
+            RxKind::from_instance_id("USB\\VID_1234&PID_4015&MI_04\\x"),
+            RxKind::Unknown
+        );
     }
 
     #[test]

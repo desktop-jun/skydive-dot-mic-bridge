@@ -28,7 +28,8 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 
-use smb_core::DJI_VENDOR_ID;
+use smb_core::{DeviceId, DJI_VENDOR_ID};
+use smb_dji::live::{COL01_USAGE, COL01_USAGE_PAGE, VOLUME_INCREMENT_USAGE};
 
 /// DJI vendor id (duplicated here for display emphasis).
 pub const DJI_VID: u16 = DJI_VENDOR_ID;
@@ -64,6 +65,8 @@ pub struct HidCollectionInfo {
     pub feature_report_len: u16,
     /// Number of input button caps reported by the HID parser.
     pub input_button_caps: u16,
+    /// Whether the Consumer Control collection advertises Volume Increment input.
+    pub consumer_volume_increment: bool,
     /// Number of input value caps reported by the HID parser.
     pub input_value_caps: u16,
     /// Whether the collection could be opened with `GENERIC_READ` (monitoring).
@@ -333,6 +336,7 @@ pub fn enumerate_dji_hid() -> Result<Vec<HidCollection>, String> {
 
             // Input button caps.
             let mut button_caps: Vec<ButtonCap> = Vec::new();
+            let mut consumer_volume_increment = false;
             if caps.NumberInputButtonCaps > 0 {
                 let mut raw =
                     vec![HIDP_BUTTON_CAPS::default(); caps.NumberInputButtonCaps as usize];
@@ -340,6 +344,18 @@ pub fn enumerate_dji_hid() -> Result<Vec<HidCollection>, String> {
                 let st = HidP_GetButtonCaps(HidP_Input, raw.as_mut_ptr(), &mut len_caps, preparsed);
                 if st == HIDP_STATUS_SUCCESS {
                     for bc in raw.iter().take(len_caps as usize) {
+                        if caps.UsagePage == COL01_USAGE_PAGE
+                            && caps.Usage == COL01_USAGE
+                            && bc.UsagePage == COL01_USAGE_PAGE
+                        {
+                            // IsRange selects the initialized union member.
+                            consumer_volume_increment |= if bc.IsRange.as_bool() {
+                                let range = bc.Anonymous.Range;
+                                (range.UsageMin..=range.UsageMax).contains(&VOLUME_INCREMENT_USAGE)
+                            } else {
+                                bc.Anonymous.NotRange.Usage == VOLUME_INCREMENT_USAGE
+                            };
+                        }
                         // Ranges and single usages share the same usage page and
                         // report id, which is all we need for HidP_GetUsages.
                         button_caps.push(ButtonCap {
@@ -384,6 +400,7 @@ pub fn enumerate_dji_hid() -> Result<Vec<HidCollection>, String> {
                 output_report_len: caps.OutputReportByteLength,
                 feature_report_len: caps.FeatureReportByteLength,
                 input_button_caps: caps.NumberInputButtonCaps,
+                consumer_volume_increment,
                 input_value_caps: caps.NumberInputValueCaps,
                 open_readonly_ok: false,
                 open_readonly_error: None,
@@ -472,6 +489,15 @@ pub fn render_hid(infos: &[HidCollectionInfo]) -> String {
             "      usage page=0x{:04X} usage=0x{:04X}",
             info.usage_page, info.usage
         );
+        if info.consumer_volume_increment {
+            let id = DeviceId::new(info.vendor_id, info.product_id);
+            let support = if id.hid_button_verified_on_hardware() {
+                "DJI Mic Mini 2S receiver (button verified on hardware)"
+            } else {
+                "DJI compatible receiver (HID 0x00E9, hardware operation unverified)"
+            };
+            let _ = writeln!(out, "      Skydive Mic Bridge: {support}");
+        }
         let _ = writeln!(
             out,
             "      report lengths: input={} output={} feature={}",

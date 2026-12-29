@@ -601,7 +601,10 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> ActionTarget for SkydiveController<
             };
             return self.record("stop_task", state_before, false, None, result);
         }
-        let element = SkydiveElement::Stop;
+        let element = report
+            .detail
+            .stop_via
+            .map_or(SkydiveElement::Stop, |via| via.element());
         if self.mode == ExecutionMode::DryRun {
             let result = TargetResult::Rejected(format!(
                 "dry-run: would invoke '{}' in state {state_before}",
@@ -644,7 +647,7 @@ mod tests {
     use smb_core::target::{GuardEvent, GuardTrigger, ListenGuard};
 
     use super::*;
-    use crate::uia::{fixtures, UiError, UiSnapshot};
+    use crate::uia::{fixtures, plan_invoke, InvokeAction, UiError, UiSnapshot};
 
     /// Controller that confirms with a single read, so no test waits.
     fn immediate_controller<U: SkydiveUiBackend, S: ShortcutSender>(
@@ -675,6 +678,8 @@ mod tests {
         start_changes_state: bool,
         stop_changes_state: bool,
         task_changes_state: bool,
+        task_uses_composer: bool,
+        state_after_task_stop: SkydiveState,
         task_leaves_incomplete: bool,
         standby: bool,
         /// How many snapshots still show the old state after an invoke.
@@ -696,6 +701,8 @@ mod tests {
                 start_changes_state: true,
                 stop_changes_state: true,
                 task_changes_state: true,
+                task_uses_composer: false,
+                state_after_task_stop: SkydiveState::IdleNotListening,
                 task_leaves_incomplete: false,
                 standby: false,
                 settle_delay_snapshots: 0,
@@ -736,7 +743,12 @@ mod tests {
                 SkydiveState::NotRunning => return UiSnapshot::not_running(),
                 SkydiveState::IdleNotListening => fixtures::idle(),
                 SkydiveState::Listening => fixtures::listening(),
-                SkydiveState::TaskRunning => fixtures::task_running("Drafting the report"),
+                SkydiveState::TaskRunning if self.task_uses_composer => {
+                    fixtures::composer_work_starting()
+                }
+                SkydiveState::TaskRunning => {
+                    fixtures::task_running_without_title("Drafting the report")
+                }
                 // A main window with nothing recognisable in it.
                 SkydiveState::Unknown => {
                     let mut snapshot = fixtures::idle();
@@ -813,8 +825,10 @@ mod tests {
             if let Some(error) = state.task_error.clone() {
                 return Err(error);
             }
+            plan_invoke(&state.snapshot(), InvokeAction::StopTask)?;
             if state.task_changes_state {
-                state.transition_to(SkydiveState::IdleNotListening);
+                let after = state.state_after_task_stop;
+                state.transition_to(after);
             }
             if state.task_leaves_incomplete {
                 state.complete = false;
@@ -1490,6 +1504,36 @@ mod tests {
             Some("stop_task")
         );
         assert_eq!(controller.state(), SkydiveState::IdleNotListening);
+    }
+
+    #[test]
+    fn task_stop_can_be_confirmed_when_the_voice_session_remains_open() {
+        let ui = MockUi::new(SkydiveState::TaskRunning);
+        ui.handle().borrow_mut().state_after_task_stop = SkydiveState::Listening;
+        let mut controller =
+            immediate_controller(ui.clone(), MockSender::default(), ExecutionMode::Live);
+        assert_eq!(controller.stop_task(), TargetResult::Confirmed);
+        assert_eq!(controller.state(), SkydiveState::Listening);
+        assert_eq!(ui.calls(), vec!["stop_task"]);
+    }
+
+    #[test]
+    fn composer_work_stop_is_invoked_once_and_confirms_idle_or_listening() {
+        for after in [SkydiveState::IdleNotListening, SkydiveState::Listening] {
+            let ui = MockUi::new(SkydiveState::TaskRunning);
+            {
+                let handle = ui.handle();
+                let mut state = handle.borrow_mut();
+                state.task_uses_composer = true;
+                state.state_after_task_stop = after;
+            }
+            let mut controller =
+                immediate_controller(ui.clone(), MockSender::default(), ExecutionMode::Live);
+            assert_eq!(controller.state(), SkydiveState::TaskRunning);
+            assert_eq!(controller.stop_task(), TargetResult::Confirmed);
+            assert_eq!(controller.state(), after);
+            assert_eq!(ui.calls(), vec!["stop_task"]);
+        }
     }
 
     #[test]

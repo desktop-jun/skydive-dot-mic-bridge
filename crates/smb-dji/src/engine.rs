@@ -23,13 +23,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use smb_core::capabilities::{Capability, CapabilityMatrix, SupportState};
 use smb_core::config::AppConfig;
-use smb_core::event::{ButtonKind, NormalizedButtonEvent, RawButtonAction, RawButtonEvent};
+use smb_core::event::{
+    ButtonKind, EventEvidence, NormalizedButtonEvent, RawButtonAction, RawButtonEvent,
+};
 use smb_core::gesture::{AiAction, CancelReason, GestureOutput, GestureRecognizer, GestureSource};
 use smb_core::identity::{
     receiver_consent_key, IdentityError, TxAttribution, TxId, TxIdentityResolver, TxObservation,
     TxSlot, MAX_SERIAL_LEN,
 };
 use smb_core::mode::{AudioRoutingStatus, GateDecision, GateDenial, ModeGate, TxMode};
+use smb_core::parse_device_id;
 use smb_core::status::{
     plan_single_press, NoActionReason, PressFeedback, PressPlan, PressReadiness,
 };
@@ -53,6 +56,11 @@ pub const PRESS_TO_CONSENT_TIMEOUT_MS: u64 = 60_000;
 /// same receiver are ignored for this long, so a switch bounce or an
 /// accidental double press cannot start listening.
 pub const CONSENT_SETTLE_MS: u64 = 1_500;
+
+fn receiver_requires_hid_consent(rx_instance_id: &str) -> bool {
+    parse_device_id(rx_instance_id)
+        .is_some_and(|device| device.is_dji() && !device.hid_button_verified_on_hardware())
+}
 
 /// How long after a listening start that could not be confirmed in time the
 /// engine still takes listening that turns on to be that start.
@@ -902,6 +910,9 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         rx_instance_id: &str,
         label: &str,
     ) -> Result<TxId, String> {
+        if receiver_requires_hid_consent(rx_instance_id) {
+            return Err("この DJI 互換受信機では、下ボタンを押して許可してください".to_string());
+        }
         if self.connected_rx.len() != 1 || !self.connected_rx.contains(rx_instance_id) {
             return Err(format!(
                 "受信機（RX）が1台だけ接続されている状態でのみ RX 単位の手動登録ができます（接続 RX 数: {}）",
@@ -1503,6 +1514,13 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 reason: "receiver instance is not connected".to_string(),
             };
         }
+        if receiver_requires_hid_consent(&raw.rx_instance_id)
+            && (raw.evidence != EventEvidence::Hid || raw.tx_slot.is_some())
+        {
+            return TxAttribution::Unknown {
+                reason: "DJI 互換受信機では RX 単位の HID 入力だけを使用します".to_string(),
+            };
+        }
         let Some(slot) = raw.tx_slot else {
             // HID COL01 events are receiver-level: they carry no transmitter
             // slot. Apply the fail-closed attribution rules instead.
@@ -1559,6 +1577,11 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                     };
                 }
             }
+            if receiver_requires_hid_consent(rx_instance_id) {
+                return TxAttribution::Unknown {
+                    reason: "DJI 互換受信機の下ボタン操作は未許可です".to_string(),
+                };
+            }
             return match self.rx_manual_bindings.get(rx_instance_id) {
                 Some(tx_id) => TxAttribution::Verified {
                     tx_id: tx_id.clone(),
@@ -1568,6 +1591,12 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                     reason: "送信機(TX)の観測がなく、HID 単体運用の手動登録もありません（無効化しました）"
                         .to_string(),
                 },
+            };
+        }
+        if receiver_requires_hid_consent(rx_instance_id) {
+            return TxAttribution::Ambiguous {
+                reason: "送信機を観測しているため DJI 互換受信機の RX 単位の操作を抑止しました"
+                    .to_string(),
             };
         }
         if self.observations.len() > 1 {
@@ -1612,6 +1641,10 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         rx_instance_id: &str,
         tx_id: &TxId,
     ) -> Option<TxAttribution> {
+        if receiver_requires_hid_consent(rx_instance_id) {
+            let attribution = self.attribution_for_rx_level(rx_instance_id);
+            return (attribution.tx_id() == Some(tx_id)).then_some(attribution);
+        }
         for observation in &self.observations {
             if observation.rx_instance_id != rx_instance_id {
                 continue;
@@ -2035,7 +2068,9 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 raw.action,
                 RawButtonAction::ShortPress | RawButtonAction::Press
             )
-            && raw.rx_instance_id == pending.rx_instance_id;
+            && raw.rx_instance_id == pending.rx_instance_id
+            && (!receiver_requires_hid_consent(&raw.rx_instance_id)
+                || (raw.evidence == EventEvidence::Hid && raw.tx_slot.is_none()));
         if !is_consent_press {
             return None;
         }

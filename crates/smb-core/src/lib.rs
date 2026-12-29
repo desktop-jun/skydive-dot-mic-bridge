@@ -117,6 +117,11 @@ impl DeviceId {
         self.vendor_id == DJI_VENDOR_ID
     }
 
+    /// The two IDs whose HID button operation was checked with Mic Mini 2S hardware.
+    pub const fn hid_button_verified_on_hardware(&self) -> bool {
+        matches!(self.kind, RxKind::StandardRx4015 | RxKind::MobileRx4011)
+    }
+
     /// Receiver family of this device.
     pub const fn kind(&self) -> RxKind {
         self.kind
@@ -138,10 +143,17 @@ impl fmt::Display for DeviceId {
 /// `\\?\hid#vid_2ca3&pid_4015&mi_00&col01#...`.
 pub fn parse_device_id(text: &str) -> Option<DeviceId> {
     let upper = text.to_ascii_uppercase();
-    let vid_pos = upper.find("VID_")? + 4;
-    let pid_pos = upper.find("PID_")? + 4;
-    let vid = u16::from_str_radix(upper.get(vid_pos..vid_pos + 4)?, 16).ok()?;
-    let pid = u16::from_str_radix(upper.get(pid_pos..pid_pos + 4)?, 16).ok()?;
+    let parse = |prefix| {
+        let hex = upper
+            .split(['#', '\\', '&', ':'])
+            .find_map(|token| token.strip_prefix(prefix))?;
+        if hex.len() != 4 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let vid = parse("VID_")?;
+    let pid = parse("PID_")?;
     Some(DeviceId::new(vid, pid))
 }
 
@@ -234,6 +246,8 @@ mod tests {
     fn rejects_text_without_vid_pid() {
         assert!(parse_device_id("Wireless Mic Rx").is_none());
         assert!(parse_device_id("USB\\VID_2CA3").is_none());
+        assert!(parse_device_id(r"\\?\hid#vid_2ca30&pid_4015#other").is_none());
+        assert!(parse_device_id(r"\\?\hid#notvid_2ca3&pid_4015#other").is_none());
     }
 
     #[test]

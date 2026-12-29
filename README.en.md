@@ -1,6 +1,6 @@
 # Skydive Mic Bridge
 
-[日本語](README.md) · v0.2.1 · Windows 11 x64 · [MIT](LICENSE)
+[日本語](README.md) · v1.0.0 · Windows 11 x64 · [MIT](LICENSE)
 
 Press the **lower link button** on a DJI Mic Mini 2S once to start voice input in Skydive for Windows. Press it again to stop.
 
@@ -41,6 +41,8 @@ Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (t
 | **Standard Receiver** | `2CA3:4015` | Verified on hardware |
 | **Mobile Receiver** | `2CA3:4011` | Verified on hardware |
 
+Other DJI Mic USB receivers are compatible if they use DJI's USB VID `2CA3` and expose Consumer Control Volume Increment (`0x00E9`). Connect one receiver and grant permission with a physical button press. Hardware verification covers the two Mic Mini 2S receivers listed above.
+
 Button detection uses the standard Windows HID driver. Bulk communication via WinUSB (`MI_04` on Standard RX, `MI_06` on Mobile RX) is not needed for normal operation and has not been verified on hardware.
 
 Rapid double presses and long presses are not supported because the hardware does not emit distinct HID reports for them.
@@ -65,9 +67,9 @@ In this mode, WebView2 is never started, HID devices are not opened, and setting
 
 ## Hardware testing
 
-| Area | Verified on hardware | Not yet re-verified in v0.2.1 |
+| Area | Verified on hardware | Hardware verification pending in v1.0.0 |
 | --- | --- | --- |
-| Skydive integration | Voice input start and stop with the separate helper. UAC elevation, connection and idle status with the v0.2.0 embedded helper | Voice input start and stop through the embedded helper. The v0.2.1 mobile receiver fix passes automated tests |
+| Skydive integration | Voice input start and stop with the mobile receiver and the pre-release embedded helper. A read-only snapshot captured the work pill layout | Operation through the v1.0.0 HID parser and stopping work with the lower button. Automated tests cover the “Talk or type” composer before the pill appears |
 | Volume suppression | Suppressing Volume-Up from the lower button | New automatic-only suppression policy |
 
 The read-only self-check (`--self-check`) has also been verified on hardware.

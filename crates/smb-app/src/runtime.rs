@@ -26,10 +26,10 @@ use smb_core::capabilities::{Capability, SupportState};
 use smb_core::config::AppConfig;
 use smb_core::identity::{TxId, TxSlot};
 use smb_core::mode::TxMode;
+use smb_core::parse_device_id;
 use smb_core::status::PressFeedback;
 use smb_core::target::{ActionTarget, GuardEvent, GuardTrigger, TargetResult};
 use smb_core::volume_suppression::{VolumeSuppressionGate, VolumeSuppressionStats};
-use smb_core::{parse_device_id, RxKind};
 use smb_dji::adapter::ReceiverAdapter;
 use smb_dji::duml::ReceiverModel;
 use smb_dji::engine::{BridgeEngine, EngineEvent};
@@ -658,7 +658,7 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         options.config.master_enabled = true;
         let mut worker = Self {
             engine: BridgeEngine::new(adapter, target, options.config)
-                .with_short_press_verifier(is_verified_short_press_rx_instance),
+                .with_short_press_verifier(is_dji_short_press_rx_instance),
             probe,
             autostart: {
                 // 起動時は現在状態を読むだけ。書かない。
@@ -1893,7 +1893,8 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 if !self.connected_rx.contains(rx_instance_id) {
                     self.connected_rx.push(rx_instance_id.clone());
                 }
-                format!("RX が接続されました: {rx_instance_id}")
+                let kind = crate::model::RxKind::from_instance_id(rx_instance_id);
+                format!("RX が接続されました: {} ({rx_instance_id})", kind.label())
             }
             EngineEvent::ReceiverDisconnected { rx_instance_id } => {
                 self.connected_rx.retain(|id| id != rx_instance_id);
@@ -2170,14 +2171,10 @@ fn publish(
     }
 }
 
-/// 下ボタン短押し（HID COL01 `06 01`）が実機で確認済みの DJI RX
-/// （VID `0x2CA3`、標準 RX PID `0x4015` とモバイル RX PID `0x4011`）の
-/// インスタンス ID かどうか。未知 PID（`0x4115` 等）は false（fail-closed）。
-fn is_verified_short_press_rx_instance(rx_instance_id: &str) -> bool {
-    matches!(
-        parse_device_id(rx_instance_id).map(|device| device.kind()),
-        Some(RxKind::StandardRx4015 | RxKind::MobileRx4011)
-    )
+/// 実機アダプターは Consumer Control の音量＋を記述子で確認してから RX を接続する。
+/// ここでは DJI VID を再確認し、その他の VID には能力を与えない。
+fn is_dji_short_press_rx_instance(rx_instance_id: &str) -> bool {
+    parse_device_id(rx_instance_id).is_some_and(|device| device.is_dji())
 }
 
 /// ワーカーを専用スレッドで起動する。最初のスナップショットが共有状態に
@@ -2381,7 +2378,7 @@ mod tests {
                 UiState::NotRunning => smb_skydive::UiSnapshot::not_running(),
                 UiState::Idle => fixtures::idle(),
                 UiState::Listening => fixtures::listening(),
-                UiState::TaskRunning => fixtures::task_running("Drafting the report"),
+                UiState::TaskRunning => fixtures::task_running_without_title("Drafting the report"),
                 UiState::StartingVoice => {
                     fixtures::composer_voice("Starting voice…", smb_skydive::CaptureState::Active)
                 }
@@ -3186,6 +3183,34 @@ mod tests {
         assert_eq!(last.action, "stop_task");
     }
 
+    #[test]
+    fn mobile_lower_press_stops_a_running_task_and_releases_the_ended_session() {
+        let dir = TempDir::new("mobile-task-stop");
+        let ui = MockUi::idle();
+        let mut config = AppConfig::default();
+        assert!(config.grant_receiver_consent(MOBILE_RX, 1));
+        let mut worker = worker_with(ui.clone(), MockSender::new(), config, dir.config_path());
+        connect_live_rx(&mut worker, MOBILE_RX);
+        press_rx_hid(&mut worker, MOBILE_RX, 1_000);
+        assert_eq!(ui.state(), UiState::Listening);
+
+        ui.set_state(UiState::TaskRunning);
+        press_rx_hid(&mut worker, MOBILE_RX, 10_000);
+        let snapshot = worker.snapshot();
+        assert_eq!(ui.calls(), vec!["start", "stop_task"]);
+        assert_eq!(snapshot.skydive.state, SkydiveState::IdleNotListening);
+        assert!(snapshot.guard_warning.is_none());
+        let last = snapshot.skydive.last_result.unwrap();
+        assert_eq!(last.action, "stop_task");
+        assert_eq!(last.result, TargetResult::Confirmed);
+
+        // A new manually started session is not owned by this app.
+        ui.set_state(UiState::Listening);
+        worker.handle_command(RuntimeCommand::Shutdown);
+        assert_eq!(ui.calls(), vec!["start", "stop_task", "disable_helper"]);
+        assert!(worker.snapshot().guard_warning.is_none());
+    }
+
     fn log_text(worker: &TestWorker) -> String {
         worker
             .snapshot()
@@ -3451,7 +3476,10 @@ mod tests {
         // 続けて起きた変化は最初の読み取り 1 回にまとめ、確認は最後の変化から数える。
         ui.set_state(UiState::Listening);
         assert!(schedule.note_signal(700_000, trigger(&ui, false)));
+        // 作業中にピルの中身だけが変わると、キャプチャとウィンドウは同じ。
         ui.set_state(UiState::TaskRunning);
+        assert!(!schedule.note_signal(700_050, trigger(&ui, false)));
+        ui.set_state(UiState::Idle);
         assert!(schedule.note_signal(700_100, trigger(&ui, false)));
         assert!(schedule.take_due(700_000 + OBSERVE_DEBOUNCE_MS));
         assert!(!schedule.take_due(700_000 + OBSERVE_CONFIRM_MS));
@@ -4027,8 +4055,7 @@ mod tests {
     const STD_RX: &str = r"\\?\hid#vid_2ca3&pid_4015&mi_03&col01#test";
     /// 実機ライブアダプタが報告するモバイル RX（VID 0x2CA3 / PID 0x4011）の HID パス。
     const MOBILE_RX: &str = r"\\?\HID#VID_2CA3&PID_4011&MI_00&COL01#mobile";
-    /// 下ボタン短押しが実機未確認の RX（VID 0x2CA3 / PID 0x4115）の HID パス。
-    const UNVERIFIED_RX: &str = r"\\?\HID#VID_2CA3&PID_4115&MI_05&COL01#unknown";
+    const OTHER_VENDOR_RX: &str = r"\\?\hid#vid_1234&pid_4011&mi_00&col01#other-vendor";
 
     fn connect_live_rx(worker: &mut TestWorker, rx: &str) {
         worker.engine_mut().adapter_mut().connect_receiver(rx, None);
@@ -4563,7 +4590,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_receiver_pid_4115_stays_unverified_and_does_not_fire() {
+    fn non_dji_receiver_stays_unverified_and_cannot_grant_consent() {
         use smb_core::status::NoActionReason;
 
         let dir = TempDir::new("unknown-rx");
@@ -4574,7 +4601,7 @@ mod tests {
             enabled_config(),
             dir.config_path(),
         );
-        connect_live_rx(&mut worker, UNVERIFIED_RX);
+        connect_live_rx(&mut worker, OTHER_VENDOR_RX);
         assert_eq!(
             worker.engine().capabilities().lower_short_press,
             SupportState::Unverified
@@ -4583,15 +4610,8 @@ mod tests {
             worker.engine().capabilities().lower_double_press,
             SupportState::Unverified
         );
-        assert!(!is_verified_short_press_rx_instance(UNVERIFIED_RX));
-        assert!(!is_verified_short_press_rx_instance(
-            r"\\?\hid#vid_1234&pid_4011&mi_00&col01#other-vendor"
-        ));
-        assert!(!is_verified_short_press_rx_instance(
-            r"\\?\hid#vid_2ca3&pid_9999&mi_00&col01#pid_4011"
-        ));
-
-        press_rx_hid(&mut worker, UNVERIFIED_RX, 1_000);
+        assert!(!is_dji_short_press_rx_instance(OTHER_VENDOR_RX));
+        press_rx_hid(&mut worker, OTHER_VENDOR_RX, 1_000);
         assert!(ui.calls().is_empty());
         assert_eq!(
             worker.snapshot().last_feedback.and_then(|f| f.reason),
@@ -4600,9 +4620,57 @@ mod tests {
         // 未確認の受信機には下ボタン操作を許可できない。
         worker.handle_command(RuntimeCommand::BeginPressToConsent);
         assert!(!worker.snapshot().consent.pending);
-        press_rx_hid(&mut worker, UNVERIFIED_RX, 10_000);
+        press_rx_hid(&mut worker, OTHER_VENDOR_RX, 10_000);
         assert!(!worker.snapshot().consent.has_consent);
         assert!(ui.calls().is_empty());
+    }
+
+    #[test]
+    fn other_dji_products_require_their_own_hid_consent() {
+        for rx in [
+            r"\\?\HID#VID_2CA3&PID_4115&MI_05&COL01#4ch",
+            r"\\?\HID#VID_2CA3&PID_4010&MI_01&COL02#another",
+        ] {
+            let dir = TempDir::new("compatible-rx");
+            let ui = MockUi::idle();
+            let mut config = enabled_config();
+            assert!(config.grant_receiver_consent(MOBILE_RX, 1));
+            let mut worker = worker_with(ui.clone(), MockSender::new(), config, dir.config_path());
+            connect_live_rx(&mut worker, rx);
+            assert_eq!(
+                worker.snapshot().rx.kind,
+                crate::model::RxKind::CompatibleDji
+            );
+            assert!(!worker.snapshot().consent.has_consent);
+            assert!(worker.snapshot().consent.can_begin);
+            assert_eq!(
+                worker.engine().capabilities().lower_short_press,
+                SupportState::Verified
+            );
+            assert!(worker
+                .engine_mut()
+                .register_rx_manual_binding(rx, "TX")
+                .is_err());
+            press_rx_hid(&mut worker, rx, 1_000);
+            assert!(ui.calls().is_empty());
+
+            worker.handle_command(RuntimeCommand::BeginPressToConsent);
+            let fake = lower_short(rx, TxSlot::Tx1, 2_000);
+            worker.engine_mut().handle_button(RawButtonEvent {
+                tx_slot: None,
+                ..fake
+            });
+            assert!(!worker.snapshot().consent.has_consent);
+            press_rx_hid(&mut worker, rx, 10_000);
+            assert!(worker.snapshot().consent.has_consent);
+            assert!(ui.calls().is_empty());
+            press_rx_hid(&mut worker, rx, 20_000);
+            assert_eq!(ui.calls(), vec!["start"]);
+            worker.handle_command(RuntimeCommand::SetReceiverButtonControl(false));
+            assert_eq!(ui.calls(), vec!["start", "stop"]);
+            press_rx_hid(&mut worker, rx, 30_000);
+            assert_eq!(ui.calls(), vec!["start", "stop"]);
+        }
     }
 
     #[test]
@@ -4612,7 +4680,7 @@ mod tests {
         let dir = TempDir::new("rx-swap");
         let ui = MockUi::idle();
         let mut config = enabled_config();
-        assert!(config.grant_receiver_consent(UNVERIFIED_RX, 1));
+        assert!(config.grant_receiver_consent(OTHER_VENDOR_RX, 1));
         let mut worker = worker_with(ui.clone(), MockSender::new(), config, dir.config_path());
         connect_live_rx(&mut worker, MOBILE_RX);
         assert_eq!(
@@ -4623,9 +4691,9 @@ mod tests {
         // 抜き差しと押下が同じ読み取りに入っても、受信機の許可は引き継がない。
         let adapter = worker.engine_mut().adapter_mut();
         adapter.disconnect_receiver(MOBILE_RX);
-        adapter.connect_receiver(UNVERIFIED_RX, None);
-        press_rx_hid(&mut worker, UNVERIFIED_RX, 10_000);
-        assert_eq!(worker.engine().sole_receiver(), Some(UNVERIFIED_RX));
+        adapter.connect_receiver(OTHER_VENDOR_RX, None);
+        press_rx_hid(&mut worker, OTHER_VENDOR_RX, 10_000);
+        assert_eq!(worker.engine().sole_receiver(), Some(OTHER_VENDOR_RX));
         assert!(worker.snapshot().consent.button_control);
         assert_eq!(
             worker.engine().capabilities().lower_short_press,

@@ -79,10 +79,10 @@ pub const VOICE_STATUS_STRINGS: [&str; 9] = [
     "Speak to Skydive",
 ];
 
-/// Names the composer's `Mic` button carries while a voice session is on and
-/// invoking it ends that session. Both are in the Skydive binary; that the
-/// button shows them while listening has not been recorded yet.
-pub const MIC_STOP_NAMES: [&str; 2] = ["Stop Voice", "Cancel voice connection"];
+/// Fixed names that identify the composer's `Mic` button as a stop control.
+pub const MIC_STOP_NAMES: [&str; 3] = ["Stop Voice", "Cancel voice connection", "Stop Skydive"];
+const COMPOSER_CLOSE_NAME: &str = "Stop and hide composer";
+const PILL_WORK_LABEL: &str = "Reasoning";
 
 /// Pill titles of a voice session that is on without (yet, or any longer)
 /// showing `"Listening"`.
@@ -95,9 +95,9 @@ const OTHER_UI_STRINGS: [&str; 9] = [
     "WinUI Desktop",
     "Control computer",
     "Stop Skydive",
-    "Stop and hide composer",
+    COMPOSER_CLOSE_NAME,
     "Expand voice input",
-    "Reasoning",
+    PILL_WORK_LABEL,
     "Show Skydive",
 ];
 
@@ -130,8 +130,7 @@ pub enum SkydiveElement {
     /// `Rest` button in the `"Skydive"` window (`"Control computer"`). This
     /// crate never invokes it.
     Rest,
-    /// `Close` button (`"Stop and hide composer"`). Recorded only in a
-    /// hidden window; this crate never invokes it.
+    /// `Close` button (`"Stop and hide composer"`) in the composer.
     Close,
 }
 
@@ -588,14 +587,15 @@ pub fn is_auxiliary_window(class_name: &str, is_minimized: bool, left: i32, top:
         || (left <= MINIMIZED_COORDINATE && top <= MINIMIZED_COORDINATE)
 }
 
-/// Which element ends the voice session a snapshot was classified
-/// `Listening` for.
+/// Which element ends the voice session or stops work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopVia {
     /// `Stop` in the `"Skydive task"` pill (the recorded layout).
     PillStop,
     /// `Stop` in the `"Skydive"` composer window.
     ComposerStop,
+    /// `Close` with its known stop name in the composer.
+    ComposerClose,
     /// The composer's `Mic` button while it carries one of
     /// [`MIC_STOP_NAMES`].
     ComposerMic,
@@ -606,7 +606,7 @@ impl StopVia {
     pub const fn window(self) -> WindowKind {
         match self {
             Self::PillStop => WindowKind::Task,
-            Self::ComposerStop | Self::ComposerMic => WindowKind::Main,
+            Self::ComposerStop | Self::ComposerClose | Self::ComposerMic => WindowKind::Main,
         }
     }
 
@@ -614,6 +614,7 @@ impl StopVia {
     pub const fn element(self) -> SkydiveElement {
         match self {
             Self::PillStop | Self::ComposerStop => SkydiveElement::Stop,
+            Self::ComposerClose => SkydiveElement::Close,
             Self::ComposerMic => SkydiveElement::Mic,
         }
     }
@@ -634,15 +635,14 @@ pub struct StateDetail {
     /// A visible `"Skydive task"` window exists (visible from any integrity
     /// level).
     pub has_task_window: bool,
-    /// Classification of the pill title, when one unique title was read.
+    /// Classification of the pill title or the redacted task label.
     pub task_title: Option<TitleKind>,
     /// Number of XAML elements that were readable.
     pub xaml_elements: usize,
     /// The state was decided by a rule that has not been confirmed on a real
-    /// machine yet (`TaskRunning`, and every `Listening` other than the
-    /// recorded pill layout with an active capture session).
+    /// machine yet.
     pub unverified_rule: bool,
-    /// For `Listening`: the element that ends the voice session.
+    /// The element that stops the voice session or work, when identified.
     pub stop_via: Option<StopVia>,
     /// Integrity of this process and of `Skydive.exe`.
     pub integrity: IntegrityInfo,
@@ -717,6 +717,20 @@ impl ReportBuilder {
             ),
         )
     }
+
+    fn composer_session(
+        mut self,
+        via: StopVia,
+        capture: CaptureState,
+        why: impl Into<String>,
+    ) -> StateReport {
+        if capture.is_active() {
+            return self.voice_session(via, why);
+        }
+        self.detail.unverified_rule = true;
+        self.detail.stop_via = Some(via);
+        self.finish(SkydiveState::TaskRunning, why)
+    }
 }
 
 /// The one element of `wanted` kind in `window`, when it is unique.
@@ -753,7 +767,7 @@ fn unique(
 /// 4. Incomplete walk, a read error, more than one `"Skydive"` window or more
 ///    than one `"Skydive task"` window → `Unknown`.
 /// 5. A `"Skydive task"` window exists. It must hold exactly one usable
-///    `Stop` and exactly one `Title`:
+///    `Stop` and at most one visible `Title`:
 ///    * `Title` is `"Listening"`, the `"Skydive"` window shows no `Mic`, and
 ///      capture is active → `Listening` (the recorded layout);
 ///    * `Title` is `"Listening"` or another voice status, and either capture
@@ -763,11 +777,15 @@ fn unique(
 ///    * `Title` is some other, non voice-status text → `TaskRunning`
 ///      (**not yet observed on a real machine**, flagged in the detail);
 ///    * an empty title with capture active → `Listening`, flagged unverified;
+///    * no `Title` and a visible redacted XAML label or a known work label
+///      without a known automation ID → `TaskRunning`;
+///    * no `Title` or work label, with capture active → `Listening`,
+///      flagged unverified;
 ///    * anything else → `Unknown`.
-/// 6. No `"Skydive task"` window, capture is active, and the `"Skydive"`
-///    window shows one unambiguous way to end the voice session → `Listening`,
-///    flagged unverified: exactly one usable `Stop` (and no idle `Mic`), or
-///    exactly one usable `Mic` named one of [`MIC_STOP_NAMES`].
+/// 6. No task pill and the composer shows one usable stop control (in
+///    order: `Stop`, `Close` with its stop name, or `Mic` with a stop name)
+///    without a ready idle Mic → `Listening` with active capture, or
+///    `TaskRunning` otherwise. Both rules are flagged unverified.
 /// 7. No `"Skydive task"` window. The `"Skydive"` window holds exactly one
 ///    usable `Mic` whose name is an idle name, and capture is not active →
 ///    `IdleNotListening`. With capture active → `Unknown`.
@@ -884,13 +902,55 @@ pub fn evaluate_snapshot(snapshot: &UiSnapshot) -> StateReport {
             return builder
                 .unknown("the task window's Stop button is not confirmed enabled and invokable");
         }
-        let (title, session_title) = match unique(task, SkydiveElement::Title) {
-            Ok((_, title)) => (
+        let titles = task.find(SkydiveElement::Title);
+        let (title, session_title) = match titles.as_slice() {
+            [(_, title)] => (
                 title.title_kind(),
                 title.name_kind == NameKind::Known
                     && VOICE_SESSION_TITLES.contains(&title.name.as_str()),
             ),
-            Err(why) => return builder.unknown(why),
+            [] => {
+                let mut labels = task.elements.iter().filter(|element| {
+                    element.visible_in_tree()
+                        && element.is_xaml()
+                        && element.known_element().is_none()
+                });
+                let has_known_work_label = labels.clone().any(|element| {
+                    element.name_kind == NameKind::Known && element.name == PILL_WORK_LABEL
+                });
+                let has_redacted_label =
+                    labels.any(|element| element.name_kind == NameKind::Redacted);
+                if has_redacted_label {
+                    builder.detail.task_title = Some(TitleKind::OtherTask);
+                    return builder.finish(
+                        SkydiveState::TaskRunning,
+                        "the task pill shows a Stop button and a redacted XAML label without a Title element",
+                    );
+                }
+                if has_known_work_label {
+                    builder.detail.task_title = Some(TitleKind::OtherTask);
+                    builder.detail.unverified_rule = true;
+                    return builder.finish(
+                        SkydiveState::TaskRunning,
+                        "the task pill shows a Stop button and a known work status without a Title element",
+                    );
+                }
+                if snapshot.capture.is_active() {
+                    return builder.voice_session(
+                        StopVia::PillStop,
+                        "the task pill shows a Stop button without a title while Skydive.exe has the microphone open",
+                    );
+                }
+                return builder.unknown(
+                    "the task pill shows a Stop button but has no visible title or redacted label, and the capture session is not active",
+                );
+            }
+            many => {
+                return builder.unknown(format!(
+                    "{} visible pill title elements in the '{TASK_WINDOW_TITLE}' window; refusing to guess",
+                    many.len()
+                ));
+            }
         };
         builder.detail.task_title = Some(title);
         builder
@@ -957,21 +1017,39 @@ pub fn evaluate_snapshot(snapshot: &UiSnapshot) -> StateReport {
     let is_idle_mic = |mic: &UiElementSnapshot| {
         mic.name_kind == NameKind::Known && MIC_IDLE_NAMES.contains(&mic.name.as_str())
     };
-    // A voice session shown in the composer itself (no pill): with the
-    // microphone open, one unambiguous usable Stop ends it.
-    if snapshot.capture.is_active() {
-        let composer_stops = main.find(SkydiveElement::Stop);
-        if let [(_, stop)] = composer_stops.as_slice() {
-            let idle_mic_shown = main_mics.iter().any(|(_, mic)| is_idle_mic(mic));
-            if stop.invoke_ready() && !idle_mic_shown {
+    let idle_mic_ready = main_mics
+        .iter()
+        .any(|(_, mic)| is_idle_mic(mic) && mic.invoke_ready());
+    if !idle_mic_ready {
+        match main.find(SkydiveElement::Stop).as_slice() {
+            [(_, stop)] if stop.invoke_ready() => {
                 builder
                     .evidence
                     .push(format!("composer Stop button: {}", stop.describe()));
-                return builder.voice_session(
+                return builder.composer_session(
                     StopVia::ComposerStop,
-                    "the composer shows a Stop button while Skydive.exe has the microphone open",
+                    snapshot.capture,
+                    "the composer shows one usable Stop button",
                 );
             }
+            [] => (),
+            _ => return builder.unknown("the composer Stop button is ambiguous or unusable"),
+        }
+        match main.find(SkydiveElement::Close).as_slice() {
+            [(_, close)]
+                if close.name_kind == NameKind::Known && close.name == COMPOSER_CLOSE_NAME =>
+            {
+                if !close.invoke_ready() {
+                    return builder.unknown("the composer Close button is not ready");
+                }
+                return builder.composer_session(
+                    StopVia::ComposerClose,
+                    snapshot.capture,
+                    "the composer shows one usable 'Stop and hide composer' button",
+                );
+            }
+            [_, _, ..] => return builder.unknown("the composer Close button is ambiguous"),
+            _ => (),
         }
     }
     let mic = match unique(main, SkydiveElement::Mic) {
@@ -987,13 +1065,11 @@ pub fn evaluate_snapshot(snapshot: &UiSnapshot) -> StateReport {
     if !is_idle_mic(mic) {
         let stop_name =
             mic.name_kind == NameKind::Known && MIC_STOP_NAMES.contains(&mic.name.as_str());
-        if stop_name && snapshot.capture.is_active() {
-            return builder.voice_session(
+        if stop_name {
+            return builder.composer_session(
                 StopVia::ComposerMic,
-                format!(
-                    "the Mic button is named '{}' while Skydive.exe has the microphone open",
-                    mic.name
-                ),
+                snapshot.capture,
+                format!("the Mic button is named '{}'", mic.name),
             );
         }
         return builder.unknown(format!(
@@ -1026,8 +1102,8 @@ pub enum InvokeAction {
     /// `"Skydive task"` window, or in the composer whatever
     /// [`StateDetail::stop_via`] names.
     StopListening,
-    /// Invoke `Stop` in the `"Skydive task"` window whatever the pill title
-    /// says: an explicit stop request errs on the side of stopping.
+    /// Invoke the task pill's `Stop`, or the composer stop selected when
+    /// the composer classifies as `TaskRunning`.
     StopTask,
 }
 
@@ -1084,8 +1160,8 @@ pub struct InvokePlan {
 /// * `StopListening` requires `Listening` and invokes the element named by
 ///   [`StateDetail::stop_via`] (the pill's `Stop`, or in the composer its
 ///   `Stop` or its `Mic` while that is named as a stop);
-/// * `StopTask` requires a complete, unblocked snapshot with exactly one
-///   `"Skydive task"` window holding exactly one usable `Stop`.
+/// * `StopTask` requires a complete, unblocked snapshot with one usable task
+///   pill `Stop`, or when there is no pill, a composer classified `TaskRunning`.
 pub fn plan_invoke(snapshot: &UiSnapshot, action: InvokeAction) -> Result<InvokePlan, UiError> {
     if !snapshot.process_present {
         return Err(UiError::NotRunning);
@@ -1131,6 +1207,13 @@ pub fn plan_invoke(snapshot: &UiSnapshot, action: InvokeAction) -> Result<Invoke
                 return Err(refuse(
                     "the Skydive UI could not be read completely".to_string(),
                 ));
+            }
+            if snapshot.windows_of(WindowKind::Task).is_empty()
+                && report.state == SkydiveState::TaskRunning
+            {
+                if let Some(via) = report.detail.stop_via {
+                    target = (via.window(), via.element());
+                }
             }
         }
     }
@@ -1462,6 +1545,21 @@ pub mod fixtures {
         )
     }
 
+    /// Model the reported work-start composer before the task pill appears.
+    pub fn composer_work_starting() -> UiSnapshot {
+        let mut mic = button("Mic", "Speak to Skydive");
+        mic.is_enabled = Some(false);
+        running(
+            vec![main_window(vec![
+                text("", "Talk or type"),
+                mic,
+                button("Stop", "Stop Skydive"),
+            ])],
+            CaptureState::Inactive,
+            INTEGRITY_HIGH,
+        )
+    }
+
     /// A running task. **Not recorded**: the listening layout with a pill
     /// title that is not a voice status. `title` stands for the user's task
     /// title and is dropped by the same filter as live text.
@@ -1476,6 +1574,24 @@ pub mod fixtures {
                 ]),
             ],
             CaptureState::Inactive,
+            INTEGRITY_HIGH,
+        )
+    }
+
+    /// Recreate the work pill observed by the elevated reader on 2026-12-29.
+    /// Its visible label has no recognised AutomationId, so the snapshot
+    /// retains only the redaction marker.
+    pub fn task_running_without_title(task_label: &str) -> UiSnapshot {
+        running(
+            vec![
+                main_window(vec![button("Orb", "Expand voice input")]),
+                task_window(vec![
+                    button("Expand", "Expand voice input"),
+                    button("Stop", "Stop Skydive"),
+                    text("", task_label),
+                ]),
+            ],
+            CaptureState::Active,
             INTEGRITY_HIGH,
         )
     }
@@ -2378,6 +2494,68 @@ mod tests {
     }
 
     #[test]
+    fn recorded_work_pill_is_task_running_and_targets_stop_skydive() {
+        let snapshot = fixtures::task_running_without_title(SECRET_TITLE);
+        let report = evaluate_snapshot(&snapshot);
+        assert_eq!(report.state, SkydiveState::TaskRunning);
+        assert_eq!(report.detail.task_title, Some(TitleKind::OtherTask));
+        assert!(!report.detail.unverified_rule);
+        assert_eq!(report.detail.stop_via, None);
+        assert!(!serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains(SECRET_TITLE));
+        assert!(!format!("{report:?}").contains(SECRET_TITLE));
+
+        let plan = plan_invoke(&snapshot, InvokeAction::StopTask).unwrap();
+        let task = &snapshot.windows[plan.window_index];
+        assert_eq!(task.kind, WindowKind::Task);
+        assert_eq!(task.elements[plan.element_index].name, "Stop Skydive");
+        assert!(matches!(
+            plan_invoke(&snapshot, InvokeAction::StopListening),
+            Err(UiError::PreconditionFailed { .. })
+        ));
+    }
+
+    #[test]
+    fn a_pill_with_neither_title_nor_visible_redacted_xaml_requires_active_capture() {
+        let mut snapshot = fixtures::task_running_without_title(SECRET_TITLE);
+        let task = window_mut(&mut snapshot, WindowKind::Task);
+        let label = task
+            .elements
+            .iter_mut()
+            .find(|element| element.name_kind == NameKind::Redacted)
+            .unwrap();
+        label.is_offscreen = Some(true);
+        let mut win32 = text("", SECRET_TITLE);
+        win32.framework_id = Some("Win32".into());
+        task.elements.push(win32);
+
+        assert_stoppable(
+            &snapshot,
+            StopVia::PillStop,
+            "missing title, capture active",
+        );
+        snapshot.capture = CaptureState::Inactive;
+        let report = evaluate_snapshot(&snapshot);
+        assert_eq!(report.state, SkydiveState::Unknown);
+        assert_eq!(report.detail.task_title, None);
+        assert_eq!(report.detail.stop_via, None);
+    }
+
+    #[test]
+    fn a_titleless_pill_accepts_a_known_work_label_but_not_voice_text() {
+        let work = fixtures::task_running_without_title(PILL_WORK_LABEL);
+        let report = evaluate_snapshot(&work);
+        assert_eq!(report.state, SkydiveState::TaskRunning);
+        assert!(report.detail.unverified_rule);
+        assert_eq!(report.detail.task_title, Some(TitleKind::OtherTask));
+        assert_eq!(
+            state_of(&fixtures::task_running_without_title("Listening")),
+            SkydiveState::Listening
+        );
+    }
+
+    #[test]
     fn task_running_does_not_depend_on_the_capture_session() {
         for capture in [
             CaptureState::Active,
@@ -2558,7 +2736,6 @@ mod tests {
             "Starting voice…",
             "Voice unavailable",
             "Unmute microphone",
-            "Cancel voice connection",
             "Speak to Skydive (Ctrl+D)",
             "",
         ] {
@@ -2749,8 +2926,7 @@ mod tests {
                 name
             );
         }
-        // Without the microphone open nothing is assumed (still connecting,
-        // or the name alone).
+        // A known stop name without active capture can stop work.
         for capture in [
             CaptureState::Inactive,
             CaptureState::NoSession,
@@ -2758,11 +2934,10 @@ mod tests {
         ] {
             for name in MIC_STOP_NAMES {
                 let snapshot = fixtures::composer_voice(name, capture);
-                assert_eq!(
-                    state_of(&snapshot),
-                    SkydiveState::Unknown,
-                    "{name} {capture}"
-                );
+                let report = evaluate_snapshot(&snapshot);
+                assert_eq!(report.state, SkydiveState::TaskRunning, "{name} {capture}");
+                assert_eq!(report.detail.stop_via, Some(StopVia::ComposerMic));
+                assert_eq!(planned_composer_stop(&snapshot), SkydiveElement::Mic);
             }
         }
         // Any other name is not a stop button, microphone open or not: it is
@@ -2810,7 +2985,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_button_in_the_composer_ends_a_session_only_while_the_microphone_is_open() {
+    fn a_stop_button_in_the_composer_ends_voice_or_stops_work() {
         let with_stop = |mic: Option<&str>, capture: CaptureState| {
             let mut snapshot = fixtures::composer_voice("Stop Voice", capture);
             let main = window_mut(&mut snapshot, WindowKind::Main);
@@ -2837,11 +3012,12 @@ mod tests {
             state_of(&with_stop(Some("Speak to Skydive"), CaptureState::Active)),
             SkydiveState::Unknown
         );
-        // Microphone closed: a Stop button alone is not a voice session.
-        assert_eq!(
-            state_of(&with_stop(None, CaptureState::Inactive)),
-            SkydiveState::Unknown
-        );
+        let work = fixtures::composer_work_starting();
+        let report = evaluate_snapshot(&work);
+        assert_eq!(report.state, SkydiveState::TaskRunning);
+        assert_eq!(report.detail.stop_via, Some(StopVia::ComposerStop));
+        assert!(report.detail.unverified_rule);
+        assert_eq!(planned_composer_stop(&work), SkydiveElement::Stop);
         // Two Stop buttons, or one that cannot be invoked: refusing to guess.
         let mut two = with_stop(None, CaptureState::Active);
         window_mut(&mut two, WindowKind::Main)
@@ -2851,6 +3027,29 @@ mod tests {
         let mut disabled = with_stop(None, CaptureState::Active);
         element_mut(&mut disabled, WindowKind::Main, SkydiveElement::Stop).is_enabled = Some(false);
         assert_eq!(state_of(&disabled), SkydiveState::Unknown);
+    }
+
+    #[test]
+    fn composer_close_requires_the_exact_stop_name_and_a_unique_ready_control() {
+        let mut snapshot = fixtures::composer_voice("Starting voice…", CaptureState::Inactive);
+        window_mut(&mut snapshot, WindowKind::Main)
+            .elements
+            .push(button("Close", COMPOSER_CLOSE_NAME));
+        assert_eq!(state_of(&snapshot), SkydiveState::TaskRunning);
+        assert_eq!(planned_composer_stop(&snapshot), SkydiveElement::Close);
+        snapshot.capture = CaptureState::Active;
+        assert_stoppable(&snapshot, StopVia::ComposerClose, "close while listening");
+
+        let close = element_mut(&mut snapshot, WindowKind::Main, SkydiveElement::Close);
+        close.is_enabled = Some(false);
+        assert_eq!(state_of(&snapshot), SkydiveState::Unknown);
+        *element_mut(&mut snapshot, WindowKind::Main, SkydiveElement::Close) =
+            button("Close", "Unrelated");
+        assert_eq!(state_of(&snapshot), SkydiveState::Unknown);
+        window_mut(&mut snapshot, WindowKind::Main)
+            .elements
+            .push(button("Close", COMPOSER_CLOSE_NAME));
+        assert_eq!(state_of(&snapshot), SkydiveState::Unknown);
     }
 
     #[test]
@@ -2876,7 +3075,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_window_needs_exactly_one_usable_stop_and_one_title() {
+    fn a_task_window_needs_exactly_one_usable_stop_and_rejects_duplicate_titles() {
         let mut no_stop = fixtures::listening();
         window_mut(&mut no_stop, WindowKind::Task)
             .elements
@@ -2900,10 +3099,10 @@ mod tests {
             .retain(|element| element.known_element() != Some(SkydiveElement::Title));
         assert_eq!(state_of(&no_title), SkydiveState::Unknown);
 
-        let mut two_titles = fixtures::listening();
+        let mut two_titles = fixtures::task_running_without_title(SECRET_TITLE);
         window_mut(&mut two_titles, WindowKind::Task)
             .elements
-            .push(text("Title", "Listening"));
+            .extend([text("Title", "Listening"), text("Title", "Thinking")]);
         assert_eq!(state_of(&two_titles), SkydiveState::Unknown);
 
         // No title: a voice session only while the microphone is open.
@@ -3027,6 +3226,15 @@ mod tests {
         let plan = plan_invoke(snapshot, action).expect("planned");
         let window = &snapshot.windows[plan.window_index];
         assert_eq!(window.kind, action.window());
+        window.elements[plan.element_index]
+            .known_element()
+            .expect("known element")
+    }
+
+    fn planned_composer_stop(snapshot: &UiSnapshot) -> SkydiveElement {
+        let plan = plan_invoke(snapshot, InvokeAction::StopTask).expect("composer stop planned");
+        let window = &snapshot.windows[plan.window_index];
+        assert_eq!(window.kind, WindowKind::Main);
         window.elements[plan.element_index]
             .known_element()
             .expect("known element")
