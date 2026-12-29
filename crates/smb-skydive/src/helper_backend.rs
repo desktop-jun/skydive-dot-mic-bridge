@@ -438,6 +438,10 @@ impl SkydiveUiBackend for HelperBackedSkydiveUi {
     fn stop_task(&self) -> Result<(), UiError> {
         self.invoke(InvokeAction::StopTask)
     }
+
+    fn stop_composer(&self) -> Result<(), UiError> {
+        self.invoke(InvokeAction::StopComposer)
+    }
 }
 
 impl Drop for HelperBackedSkydiveUi {

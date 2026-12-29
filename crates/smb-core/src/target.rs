@@ -138,6 +138,23 @@ pub trait ActionTarget {
     /// Request that the currently running task is stopped. This is a separate
     /// operation from stopping listening.
     fn stop_task(&mut self) -> TargetResult;
+
+    /// Stop in response to an explicit lower-button press. Targets may
+    /// handle a transition between listening and work when smart press is
+    /// enabled and the same stop control is still present.
+    /// Returns the state whose operation was attempted.
+    fn stop_from_single_press(
+        &mut self,
+        state: Self::State,
+        _smart: bool,
+    ) -> (Self::State, TargetResult) {
+        let result = if self.is_task_running(state) {
+            self.stop_task()
+        } else {
+            self.stop_listening()
+        };
+        (state, result)
+    }
 }
 
 /// What caused [`ListenGuard`] to act.

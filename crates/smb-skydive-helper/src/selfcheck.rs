@@ -388,6 +388,16 @@ impl SkydiveUiBackend for FakeUi {
         }
         Ok(())
     }
+
+    fn stop_composer(&self) -> Result<(), UiError> {
+        let mut inner = self.inner.borrow_mut();
+        inner.stop_task_calls += 1;
+        smb_skydive::plan_invoke(&inner.snapshot, InvokeAction::StopComposer)?;
+        if inner.effect {
+            inner.snapshot = fixtures::idle();
+        }
+        Ok(())
+    }
 }
 
 /// Shortcut sender that only counts calls. The helper never configures a

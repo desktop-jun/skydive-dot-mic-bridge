@@ -1738,9 +1738,16 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                     self.config.smart_single_press,
                 );
                 match plan {
-                    // スマート1回押し: タスク実行中の下側単押しは「Stop Skydive」で
-                    // 安全に停止する。
-                    PressPlan::StopTask => self.run_stop_task(),
+                    PressPlan::StopTask | PressPlan::StopListening => {
+                        let (observed, result) = self
+                            .target
+                            .stop_from_single_press(state, self.config.smart_single_press);
+                        if self.target.is_task_running(observed) {
+                            Self::task_stop_outcome(result)
+                        } else {
+                            self.listening_stop_outcome(result)
+                        }
+                    }
                     PressPlan::StartListening => match self.target.start_listening() {
                         TargetResult::Confirmed => {
                             self.guard
@@ -1760,33 +1767,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                                 ActionOutcome::Unconfirmed(detail),
                                 PressFeedback::warning(
                                     "Skydive の聞き取り開始を確認できませんでした。Skydive の画面を確認してください",
-                                ),
-                            )
-                        }
-                        // The target refused before doing anything: say so,
-                        // with a reason (the caller may narrow it down).
-                        TargetResult::Rejected(detail) => (
-                            ActionOutcome::Unconfirmed(format!("rejected: {detail}")),
-                            PressFeedback::nothing_done(NoActionReason::TargetRefused),
-                        ),
-                    },
-                    PressPlan::StopListening => match self.target.stop_listening() {
-                        TargetResult::Confirmed => {
-                            self.guard.note_listening_stopped();
-                            self.stop_unconfirmed = false;
-                            (
-                                ActionOutcome::ListeningStopped,
-                                PressFeedback::done("Skydive の聞き取りを止めました"),
-                            )
-                        }
-                        TargetResult::Unconfirmed(detail) => {
-                            // The stop was issued but listening may still be
-                            // on: this is the usage-quota alert.
-                            self.stop_unconfirmed = true;
-                            (
-                                ActionOutcome::Unconfirmed(detail),
-                                PressFeedback::warning(
-                                    "Skydive の聞き取り停止を確認できませんでした。Skydive の画面を確認してください",
                                 ),
                             )
                         }
@@ -1823,7 +1803,37 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
     }
 
     fn run_stop_task(&mut self) -> (ActionOutcome, PressFeedback) {
-        match self.target.stop_task() {
+        Self::task_stop_outcome(self.target.stop_task())
+    }
+
+    fn listening_stop_outcome(&mut self, result: TargetResult) -> (ActionOutcome, PressFeedback) {
+        match result {
+            TargetResult::Confirmed => {
+                self.guard.note_listening_stopped();
+                self.stop_unconfirmed = false;
+                (
+                    ActionOutcome::ListeningStopped,
+                    PressFeedback::done("Skydive の聞き取りを止めました"),
+                )
+            }
+            TargetResult::Unconfirmed(detail) => {
+                self.stop_unconfirmed = true;
+                (
+                    ActionOutcome::Unconfirmed(detail),
+                    PressFeedback::warning(
+                        "Skydive の聞き取り停止を確認できませんでした。Skydive の画面を確認してください",
+                    ),
+                )
+            }
+            TargetResult::Rejected(detail) => (
+                ActionOutcome::Unconfirmed(format!("rejected: {detail}")),
+                PressFeedback::nothing_done(NoActionReason::TargetRefused),
+            ),
+        }
+    }
+
+    fn task_stop_outcome(result: TargetResult) -> (ActionOutcome, PressFeedback) {
+        match result {
             TargetResult::Confirmed => (
                 ActionOutcome::TaskStopped,
                 PressFeedback::done("Skydive の作業を止めました"),

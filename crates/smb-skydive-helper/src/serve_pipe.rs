@@ -103,6 +103,7 @@ fn answer<U: SkydiveUiBackend>(
         InvokeAction::StartListening => ui.start_listening(),
         InvokeAction::StopListening => ui.stop_listening(),
         InvokeAction::StopTask => ui.stop_task(),
+        InvokeAction::StopComposer => ui.stop_composer(),
     };
     execute_request(request, &mut snapshot, &mut invoke)
 }

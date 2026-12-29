@@ -27,12 +27,12 @@ use smb_core::config::AppConfig;
 use smb_core::identity::{TxId, TxSlot};
 use smb_core::mode::TxMode;
 use smb_core::parse_device_id;
-use smb_core::status::PressFeedback;
+use smb_core::status::{NoActionReason, PressFeedback};
 use smb_core::target::{ActionTarget, GuardEvent, GuardTrigger, TargetResult};
 use smb_core::volume_suppression::{VolumeSuppressionGate, VolumeSuppressionStats};
 use smb_dji::adapter::ReceiverAdapter;
 use smb_dji::duml::ReceiverModel;
-use smb_dji::engine::{BridgeEngine, EngineEvent};
+use smb_dji::engine::{ActionOutcome, BridgeEngine, EngineEvent};
 use smb_skydive::{
     ExecutionMode, HelperEnableOutcome, HelperStatus, IntentRecord, LightSignal, ShortcutSender,
     ShortcutSpec, SkydiveController, SkydiveUiBackend, StateReport,
@@ -90,6 +90,10 @@ pub trait RuntimeTarget: ActionTarget {
     fn set_execution_mode(&mut self, mode: ExecutionMode);
     /// 状態を観測してレポートを返す。
     fn observe_report(&self) -> StateReport;
+    /// 直前のボタン判定で観測した画面を再読み取りせずに受け取る。
+    fn last_observation(&self) -> Option<StateReport> {
+        None
+    }
     /// 意図ログ全体への参照。
     fn intent_log_records(&self) -> &[IntentRecord];
     /// Skydive 起動ショートカット設定を反映する。
@@ -250,6 +254,10 @@ impl<U: SkydiveUiBackend + HelperControl, S: ShortcutSender> RuntimeTarget
 
     fn observe_report(&self) -> StateReport {
         self.observe()
+    }
+
+    fn last_observation(&self) -> Option<StateReport> {
+        SkydiveController::last_observation(self)
     }
 
     fn intent_log_records(&self) -> &[IntentRecord] {
@@ -993,6 +1001,10 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
     /// Skydive の画面を読んで状態を更新する（`now_ms` は起動からの経過 ms）。
     fn refresh_skydive_at(&mut self, now_ms: u64) {
         let report = self.engine.target().observe_report();
+        self.apply_skydive_report_at(report, now_ms);
+    }
+
+    fn apply_skydive_report_at(&mut self, report: StateReport, now_ms: u64) {
         let previous = std::mem::replace(&mut self.skydive_report, report);
         // 表示の猶予: 確定状態 → 権限以外の理由で判定不能、になった瞬間から数える。
         // 確定状態に戻ったとき・権限で読めないとき・確定状態を一度も見ていないときは
@@ -1050,13 +1062,16 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                         self.engine.target().helper_status(),
                         HelperStatus::Connected { .. }
                     );
-                    self.observe_schedule.note_signal(
+                    if self.observe_schedule.note_signal(
                         now_ms,
                         ObserveTrigger {
                             signal,
                             helper_connected,
                         },
-                    );
+                    ) {
+                        // 新しい変化から有限の追跡時間を取り直す。
+                        self.transition = None;
+                    }
                 }
                 None => {
                     self.refresh_skydive_at(now_ms);
@@ -1841,10 +1856,28 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
 
     fn process_event(&mut self, event: EngineEvent) {
         let warning = event.is_warning();
+        let mut skipped_observation = None;
         match &event {
-            EngineEvent::Action { tx_id, .. } => {
+            EngineEvent::Action {
+                tx_id,
+                outcome,
+                feedback,
+                ..
+            } => {
                 self.press_seq += 1;
                 self.press_tx = Some(tx_id.clone());
+                if !matches!(outcome, ActionOutcome::Skipped(_)) {
+                    self.transition = None;
+                } else if let Some(
+                    reason @ (NoActionReason::TargetStateUnknown
+                    | NoActionReason::TaskRunningSmartPressOff
+                    | NoActionReason::NoTaskRunning),
+                ) = feedback.reason
+                {
+                    // 判定は済んでいるが、操作しなかったので意図ログからは反映されない。
+                    self.transition = None;
+                    skipped_observation = Some(reason);
+                }
             }
             EngineEvent::GateDenied { .. }
             | EngineEvent::ButtonIgnored { .. }
@@ -1942,6 +1975,18 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         if persist {
             // 許可とその ON/OFF は、アプリ再起動・スリープ・再接続の後も残るよう保存する。
             self.persist_config();
+        }
+        if let Some(reason) = skipped_observation {
+            let now = self.now_ms().max(self.display_clock_ms);
+            let report = self
+                .engine
+                .target()
+                .last_observation()
+                .unwrap_or_else(|| self.engine.target().observe_report());
+            self.apply_skydive_report_at(report, now);
+            if reason == NoActionReason::TargetStateUnknown {
+                self.held_display = None;
+            }
         }
     }
 
@@ -2505,6 +2550,15 @@ mod tests {
             let mut inner = self.inner.lock().unwrap();
             inner.calls.push("stop_task");
             if inner.stop_task_effect {
+                inner.state = UiState::Idle;
+            }
+            Ok(())
+        }
+
+        fn stop_composer(&self) -> Result<(), smb_skydive::UiError> {
+            let mut inner = self.inner.lock().unwrap();
+            inner.calls.push("stop_composer");
+            if inner.stop_effect && inner.stop_task_effect {
                 inner.state = UiState::Idle;
             }
             Ok(())
@@ -3815,7 +3869,17 @@ mod tests {
         now += WORKER_TICK_INTERVAL_MS;
         worker.tick_at(now);
         assert!(ui.calls().is_empty(), "{:?}", ui.calls());
-        let feedback = worker.snapshot().last_feedback.expect("feedback");
+        let snapshot = worker.snapshot();
+        assert_eq!(snapshot.skydive.state, SkydiveState::Unknown);
+        assert_eq!(snapshot.status.state, BridgeVisualState::NeedsAttention);
+        assert_eq!(
+            worker.transition,
+            Some((
+                now + TRANSITION_FOLLOW_MS,
+                now + TRANSITION_REREAD_INTERVAL_MS
+            ))
+        );
+        let feedback = snapshot.last_feedback.expect("feedback");
         assert_eq!(feedback.kind, FeedbackKind::NothingDone);
         assert_eq!(
             feedback.reason,

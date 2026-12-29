@@ -271,6 +271,13 @@ impl SkydiveUiBackend for WorkerUia {
             Self::Unavailable(message) => Err(Self::unavailable(message)),
         }
     }
+
+    fn stop_composer(&self) -> Result<(), UiError> {
+        match self {
+            Self::Ready(uia) => uia.stop_composer(),
+            Self::Unavailable(message) => Err(Self::unavailable(message)),
+        }
+    }
 }
 
 impl HelperControl for WorkerUia {
@@ -343,6 +350,10 @@ mod tests {
         ));
         assert!(matches!(
             uia.stop_task(),
+            Err(UiError::AutomationUnavailable(_))
+        ));
+        assert!(matches!(
+            uia.stop_composer(),
             Err(UiError::AutomationUnavailable(_))
         ));
     }

@@ -26,12 +26,15 @@
 //! intents it would perform; it never invokes UI Automation and never sends a
 //! shortcut.
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use smb_core::target::{ActionTarget, ListeningState, SkydiveState, TargetResult};
 
 use crate::shortcut::{ShortcutError, ShortcutSender, ShortcutSpec};
-use crate::uia::{evaluate_snapshot, SkydiveElement, SkydiveUiBackend, StateReport};
+use crate::uia::{
+    evaluate_snapshot, SkydiveElement, SkydiveUiBackend, StateReport, StopVia, TitleKind, UiError,
+};
 
 /// How the controller executes operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +188,7 @@ pub struct SkydiveController<U: SkydiveUiBackend, S: ShortcutSender> {
     start_settle: SettlePolicy,
     launch_settle: SettlePolicy,
     log: Vec<IntentRecord>,
+    last_observation: RefCell<Option<StateReport>>,
 }
 
 impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
@@ -207,6 +211,7 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
             start_settle: SettlePolicy::listening_start(),
             launch_settle: SettlePolicy::listening_start(),
             log: Vec::new(),
+            last_observation: RefCell::new(None),
         }
     }
 
@@ -330,6 +335,11 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
         }
     }
 
+    /// Last observation used to decide an action, without another UI read.
+    pub fn last_observation(&self) -> Option<StateReport> {
+        self.last_observation.borrow().clone()
+    }
+
     /// Read the UI until `settled` accepts the observed state or the policy's
     /// time is used up, and return the last report. Read-only: nothing is
     /// invoked while waiting, and an unreadable (`Unknown`) state in between
@@ -344,11 +354,19 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
         policy: SettlePolicy,
         settled: impl Fn(SkydiveState) -> bool,
     ) -> StateReport {
+        self.observe_until_report(policy, |report| settled(report.state))
+    }
+
+    fn observe_until_report(
+        &self,
+        policy: SettlePolicy,
+        settled: impl Fn(&StateReport) -> bool,
+    ) -> StateReport {
         let started = (policy.now)();
         let mut read_started = started;
         let mut report = self.observe();
         for _ in 0..policy.max_retries() {
-            if settled(report.state) {
+            if settled(&report) {
                 break;
             }
             let now = (policy.now)();
@@ -369,6 +387,57 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
             report = self.observe();
         }
         report
+    }
+
+    fn stop_same_composer(&mut self, expected: SkydiveState) -> (SkydiveState, TargetResult) {
+        let report = self.observe();
+        let state = report.state;
+        let same_composer = report.detail.stop_via == Some(StopVia::ComposerStop);
+        let attempted = if same_composer { state } else { expected };
+        let action = if attempted.is_task_running() {
+            "stop_task"
+        } else {
+            "stop_listening"
+        };
+        if !same_composer {
+            let rejected = TargetResult::Rejected(format!(
+                "the composer Stop is no longer the active target ({})",
+                report.reason
+            ));
+            return (expected, self.record(action, state, false, None, rejected));
+        }
+        if self.mode == ExecutionMode::DryRun {
+            let rejected = TargetResult::Rejected("dry-run: would invoke the composer Stop".into());
+            return (state, self.record(action, state, true, None, rejected));
+        }
+
+        // One composer-scoped request covers a capture change between the
+        // observation and the backend's final read. It cannot target a pill.
+        let result = match self.uia.stop_composer() {
+            Ok(()) => {
+                let stopped = |after: &StateReport| {
+                    after.state.listening_state() == ListeningState::Off
+                        || (state == SkydiveState::TaskRunning
+                            && after.state == SkydiveState::Listening
+                            && after.detail.stop_via == Some(StopVia::PillStop)
+                            && after.detail.task_title == Some(TitleKind::Listening))
+                };
+                let after = self.observe_until_report(self.settle, stopped);
+                if stopped(&after) {
+                    TargetResult::Confirmed
+                } else {
+                    TargetResult::Unconfirmed(format!(
+                        "invoked the composer Stop but the observed state is {} ({})",
+                        after.state, after.reason
+                    ))
+                }
+            }
+            Err(UiError::Automation(detail)) => TargetResult::Unconfirmed(detail),
+            Err(error) => {
+                TargetResult::Rejected(format!("could not invoke the composer Stop: {error}"))
+            }
+        };
+        (state, self.record(action, state, false, None, result))
     }
 
     fn record(
@@ -486,7 +555,10 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> ActionTarget for SkydiveController<
     }
 
     fn state(&self) -> Self::State {
-        self.observe().state
+        let report = self.observe();
+        let state = report.state;
+        self.last_observation.replace(Some(report));
+        state
     }
 
     fn listening_state(&self, state: Self::State) -> ListeningState {
@@ -495,6 +567,26 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> ActionTarget for SkydiveController<
 
     fn is_task_running(&self, state: Self::State) -> bool {
         state.is_task_running()
+    }
+
+    fn stop_from_single_press(
+        &mut self,
+        state: Self::State,
+        smart: bool,
+    ) -> (Self::State, TargetResult) {
+        if smart
+            && self.last_observation().is_some_and(|report| {
+                report.state == state && report.detail.stop_via == Some(StopVia::ComposerStop)
+            })
+        {
+            return self.stop_same_composer(state);
+        }
+        let result = if state.is_task_running() {
+            self.stop_task()
+        } else {
+            self.stop_listening()
+        };
+        (state, result)
     }
 
     fn start_listening(&mut self) -> TargetResult {
@@ -742,6 +834,11 @@ mod tests {
             let mut snapshot = match self.state {
                 SkydiveState::NotRunning => return UiSnapshot::not_running(),
                 SkydiveState::IdleNotListening => fixtures::idle(),
+                SkydiveState::Listening if self.task_uses_composer => {
+                    let mut composer = fixtures::composer_work_starting();
+                    composer.capture = crate::CaptureState::Active;
+                    composer
+                }
                 SkydiveState::Listening => fixtures::listening(),
                 SkydiveState::TaskRunning if self.task_uses_composer => {
                     fixtures::composer_work_starting()
@@ -832,6 +929,20 @@ mod tests {
             }
             if state.task_leaves_incomplete {
                 state.complete = false;
+            }
+            Ok(())
+        }
+
+        fn stop_composer(&self) -> Result<(), UiError> {
+            let mut state = self.shared.borrow_mut();
+            plan_invoke(&state.snapshot(), InvokeAction::StopComposer)?;
+            self.calls.borrow_mut().push("stop_composer");
+            if let Some(error) = state.task_error.clone() {
+                return Err(error);
+            }
+            if state.task_changes_state {
+                let after = state.state_after_task_stop;
+                state.transition_to(after);
             }
             Ok(())
         }
@@ -1534,6 +1645,54 @@ mod tests {
             assert_eq!(controller.state(), after);
             assert_eq!(ui.calls(), vec!["stop_task"]);
         }
+    }
+
+    #[test]
+    fn smart_press_stops_the_same_composer_across_a_capture_flip() {
+        for (before, after) in [
+            (SkydiveState::Listening, SkydiveState::TaskRunning),
+            (SkydiveState::TaskRunning, SkydiveState::Listening),
+        ] {
+            let ui = MockUi::new(before);
+            ui.handle().borrow_mut().task_uses_composer = true;
+            let mut controller =
+                immediate_controller(ui.clone(), MockSender::default(), ExecutionMode::Live);
+            assert_eq!(controller.state(), before);
+            ui.handle().borrow_mut().state = after;
+            assert_eq!(
+                controller.stop_from_single_press(before, true),
+                (after, TargetResult::Confirmed)
+            );
+            assert_eq!(ui.calls(), vec!["stop_composer"]);
+        }
+    }
+
+    #[test]
+    fn smart_composer_stop_never_retargets_or_retries_after_dispatch() {
+        let ui = MockUi::new(SkydiveState::TaskRunning);
+        ui.handle().borrow_mut().task_uses_composer = true;
+        let mut controller =
+            immediate_controller(ui.clone(), MockSender::default(), ExecutionMode::Live);
+        let before = controller.state();
+        ui.handle().borrow_mut().task_uses_composer = false;
+        assert!(matches!(
+            controller.stop_from_single_press(before, true).1,
+            TargetResult::Rejected(_)
+        ));
+        assert!(ui.calls().is_empty());
+
+        {
+            let handle = ui.handle();
+            let mut state = handle.borrow_mut();
+            state.task_uses_composer = true;
+            state.state_after_task_stop = SkydiveState::Listening;
+        }
+        let before = controller.state();
+        assert!(matches!(
+            controller.stop_from_single_press(before, true).1,
+            TargetResult::Unconfirmed(_)
+        ));
+        assert_eq!(ui.calls(), vec!["stop_composer"]);
     }
 
     #[test]
