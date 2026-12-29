@@ -2,7 +2,7 @@
 
 [日本語](README.md) · v1.0.0 · Windows 11 x64 · [MIT](LICENSE)
 
-Press the **lower link button** on a DJI Mic Mini 2S once to start voice input in Skydive for Windows. Press it again to stop.
+Press the **lower link button** on a DJI Mic Mini 2S once to start voice input in Skydive for Windows. Press it again to stop listening. If Skydive is working on a task, press the same button once to stop the task.
 
 **Supports both the Standard Receiver and the Mobile Receiver.** Just plug in the receiver you already use via USB — no Bluetooth pairing with Windows and no extra drivers needed (zero-driver single-press detection verified on real hardware for both receivers).
 
@@ -28,7 +28,7 @@ Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (t
    </details>
 
 2. Connect your receiver to the PC and launch Skydive and `smb-app.exe`.
-3. On first use, click **"Skydive に接続…"** and approve the Windows prompt, then click **"許可を始める…"** and press your mic's lower button once within 60 seconds. From then on, a single press starts and stops Skydive (you can revoke permission anytime with **"許可を取り消す"**).
+3. On first use, click **"Skydive に接続…"** and approve the Windows prompt, then click **"許可を始める…"** and press your mic's lower button once within 60 seconds. From then on, a single press starts voice input, stops listening, or stops the current task, depending on Skydive's state (you can revoke permission anytime with **"許可を取り消す"**).
 
 ![Skydive Mic Bridge home screen preview (light mode)](docs/images/home-light.png)
 
@@ -69,7 +69,8 @@ In this mode, WebView2 is never started, HID devices are not opened, and setting
 
 | Area | Verified on hardware | Hardware verification pending in v1.0.0 |
 | --- | --- | --- |
-| Skydive integration | Voice input start and stop with the mobile receiver and the pre-release embedded helper. A read-only snapshot captured the work pill layout | Operation through the v1.0.0 HID parser and stopping work with the lower button. Automated tests cover the “Talk or type” composer before the pill appears |
+| Start and stop voice input | Lower-button presses on the Mobile Receiver in v1.0.0 and on the Standard Receiver in a pre-release build | Standard Receiver in v1.0.0 |
+| Stop a task | With the Mobile Receiver in v1.0.0, one press stopped a task at launch (composer) or while running (status pill) | Task stopping on the Standard Receiver and in alternate composer layouts |
 | Volume suppression | Suppressing Volume-Up from the lower button | New automatic-only suppression policy |
 
 The read-only self-check (`--self-check`) has also been verified on hardware.
@@ -77,7 +78,7 @@ The read-only self-check (`--self-check`) has also been verified on hardware.
 <details>
 <summary>Other unverified items</summary>
 
-- Sending task-stop or launch shortcuts
+- Sending the Skydive launch shortcut
 - Two transmitters (TX) connected simultaneously
 - Tray icon blink, balloon notifications, and WebView2 release while hidden
 

@@ -12,7 +12,7 @@ This document separates several status labels so they are never confused:
 
 Anything marked Unverified must not be relied on in production use. The automated test suite validates logic and fail-closed behaviour only.
 
-Environment used for the hardware observations: Windows 11 x64, DJI Mic Mini 2S standard receiver (VID `2CA3` / PID `4015`), Rust 1.100 (2021 edition), release build. Observation date: 2026-12.
+Hardware checks in December 2026 used Windows 11 x64, release builds compiled with Rust 1.100 (2021 edition), and the DJI Mic Mini 2S Standard RX (`2CA3:4015`) or Mobile RX (`2CA3:4011`). The v1.0.0 button tests on 2026-12-29 used the Mobile RX.
 
 ## Real-device verification matrix (RX and features)
 
@@ -25,11 +25,11 @@ Environment used for the hardware observations: Windows 11 x64, DJI Mic Mini 2S 
 | Standard RX `2CA3:4015` — TX serial / battery / audio routing via Bulk | Decoders and `BridgeEngine` integration; mock tests | **実機未確認 / Unverified** | Requires WinUSB bound to MI_04. Real hardware had MI_04 unbound (Code 28). |
 | Other DJI USB receivers, including `2CA3:4115` | Descriptor-based HID support and press-to-consent tests | **HID 互換・実機未検証 / HID-compatible when the descriptor matches** | Requires HID Consumer Control with input usage `0x00E9`. Connect one receiver, then grant permission with its physical button. This does not establish model-specific Bulk or TX support. |
 | Mobile RX `2CA3:4011` — HID COL01 lower link-button single-press detection | HID COL01 (`0x000C:0x0001`, 3-byte input report) | **実機確認済み / Verified on hardware** | On 2026-12-29, `smb-diag probe` found `VID_2CA3&PID_4011` `MI_00 COL01` (`input=3`, `open read-only: OK`) and the app received a short press. |
-| Mobile RX `2CA3:4011` — Skydive voice input start and stop | Runtime tests and live embedded helper | **開発版で実機確認済み（開始・停止）/ Verified on pre-release hardware (start, stop)** | On 2026-12-29, a lower-button press started voice input and another press stopped it through the pre-release embedded helper. |
+| Mobile RX `2CA3:4011` — Skydive voice input start and stop | Runtime tests and live embedded helper | **実機確認済み（開始・停止）/ Verified on hardware (start, stop)** | On 2026-12-29, pressing the lower button started voice input and pressing it again stopped listening. This was verified with the pre-release embedded helper and with the v1.0.0 HID parser. |
 | Mobile RX `2CA3:4011` — MI_06 Bulk v1 heartbeat | v1 heartbeat parser, MI_06 discovery; mock tests | **実機未確認 / Unverified** | Bulk path was not tested on hardware in this release. |
 | Two TXs connected at once (per-TX attribution, serial swap, duplicate serial) | `BridgeEngine` attribution + acceptance tests | **実機未確認 / Unverified** | Mock tests cover Verified attribution, duplicate-serial ambiguous, slot swap, reversed order, reconnect. |
 | WinUSB bound MI_04 — real Bulk traffic | Passive Bulk reader + allow-listed Get version; mock tests | **実機未確認 / Unverified** | Not bound and not tested on hardware; the app never binds drivers automatically. |
-| Skydive.exe launched — real UIA state detection and start/stop listening | `WindowsSkydiveUia` (batched read), `SkydiveController`; `smb-skydive` tests (mock UIA / mock shortcut, one real-window batched read) | **実機確認済み（開始・停止）/ Verified on hardware (start, stop)** | Project hardware check (2026-12-27), through the app and the elevated helper: Idle → Listening → Idle driven by the lower button. `TaskRunning` detection and stop-task were not exercised. |
+| Skydive.exe launched — real UIA state detection and start/stop listening | `WindowsSkydiveUia` (batched read), `SkydiveController`; `smb-skydive` tests (mock UIA / mock shortcut, one real-window batched read) | **実機確認済み（開始・停止）/ Verified on hardware (start, stop)** | Project hardware check (2026-12-27), through the app and the elevated helper: Idle → Listening → Idle driven by the lower button. That run covered listening only. See the 2026-12-29 Mobile RX task-stop results below. |
 | Skydive launch shortcut via `SendInput` | `ShortcutSpec`, `ShortcutSender`, key recorder UI; mock tests | **送信は実機未確認 / Sending unverified** | Default `Ctrl+Shift+Space`, confirmed from the Windows Skydive tooltip reported by the user; actually sending it from this app has not been exercised. A cleared shortcut (`null`) sends nothing. A saved config that already has `null` keeps it. |
 | Skydive work pill without a `Title` element | Recorded UIA structure, classifier and Invoke planner tests | **構造を実機確認済み / Layout observed on hardware** | A read-only elevated snapshot on 2026-12-29 showed one usable `Stop` named “Stop Skydive”, one `Expand`, and a redacted name on a visible XAML element without a known AutomationId. Capture was active. The listening snapshot had a `Title` named “Listening” and no redacted text in the pill. |
 | Smart single press (TaskRunning → stop task) | UIA, controller and runtime tests + live embedded helper | **実機確認済み（作業ピル・コンポーザー）/ Verified on hardware (work pill and composer)** | On 2026-12-29 with Mobile RX `2CA3:4011` and v1.0.0 builds, pressing the lower button stopped a running Skydive work pill (`stop_task`, Confirmed `[Live]`) and stopped the work-start composer `■` (`stop_composer`). |
@@ -83,7 +83,9 @@ All 49 integration tests in `crates/smb-dji/tests/acceptance.rs` pass with mock 
 
 ## Real-device evidence summary
 
-Observed on 2026-12 with the standard RX `2CA3:4015` (single TX, Windows 11 x64). Raw evidence files were collected locally during the initial development and verification runs and are summarised here; they are not shipped in the repository.
+**Mobile RX `2CA3:4011` (2026-12-29, v1.0.0).** Lower-button presses reached the app through the Windows HID parser (`HidP_GetUsages`, `0x00E9`). They started and stopped voice input, stopped a running task through the work pill (`stop_task`), and stopped work through the composer (`stop_composer`).
+
+**Standard RX `2CA3:4015` (December 2026, single TX, Windows 11 x64, earlier builds).** Raw evidence files were collected locally during the initial development and verification runs and are summarised here; they are not shipped in the repository.
 
 | Observation | Evidence |
 | --- | --- |
@@ -108,14 +110,14 @@ Changes reflected after these observations (covered by unit tests or a local GUI
 
 - A visible taskbar helper or minimized Skydive window is not treated as the Skydive UI. An on-screen window without a known marker remains `Unknown` (no operation). A minimized main window is also classified `NotRunning`; this has not been observed on the real app.
 - WebView2 light UI replacing the native controls: checked at 100% scaling only (default and minimum size) with a temporary profile — tab switching, manual registration, mode switch, inline rename field, log copy, second-instance exit 0, hide on close, safe exit 0 with no WebView2 process left. Press pulse, sleep resume, replug, 125/150% scaling and the tray menu were not exercised on this UI. The GUI smoke row above (suppression hook install/unhook) was observed with the previous UI.
-- The HID reader keeps one overlapped read pending until a report or shutdown. v1.0.0 uses the descriptor length and parses Volume Increment with the Windows HID API. Earlier builds detected `06 01` / `06 00` on the Mic Mini 2S Standard and Mobile receivers. The updated parser awaits a physical button test.
+- The HID reader keeps one overlapped read pending until a report or shutdown. v1.0.0 uses the descriptor length and parses Volume Increment with the Windows HID API. Earlier builds detected `06 01` / `06 00` on the Mic Mini 2S Standard and Mobile receivers. A physical button test with this parser is still pending for the Standard RX.
 - Single-instance guard and related P0/P1 fixes (receiver resync after resume/replug, suppression ordering).
 
 ## Not verified in this release (summary)
 
 - Mobile RX `2CA3:4011` Bulk (`MI_06` v1 heartbeat), `2CA3:4115`, and DJI Mic 3 hardware behaviour (Mobile RX `2CA3:4011` HID COL01 lower-button single press is verified on hardware, 2026-12-29).
 - Real Bulk traffic after WinUSB binding to MI_04/MI_06 (serial, battery, audio routing, model `DM203_RX`/`DM303_RX`).
-- The v1.0.0 HID parser (`HidP_GetUsages` `0x00E9`) was exercised on hardware with Mobile RX `2CA3:4011` (start, stop, work-pill stop, and composer stop on 2026-12-29); Standard RX `2CA3:4015` on this exact build and other DJI PIDs (`2CA3:4115`, Mic 3, etc.) remain unverified on hardware.
+- Voice input and task stopping through the v1.0.0 HID parser on Standard RX `2CA3:4015` and other DJI receivers beyond the verified Mobile RX `2CA3:4011`.
 - Sending the `SendInput` launch shortcut, late start confirmation, the alternate composer stop layouts and the automatic volume hook policy.
 - Two simultaneous TXs on hardware.
 - The six tray colours, blue blink, balloons, the tray menu item for the control switch and WebView2 destroy/recreate (memory saving not measured).
