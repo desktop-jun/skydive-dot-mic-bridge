@@ -1124,6 +1124,15 @@ pub fn evaluate_snapshot(snapshot: &UiSnapshot) -> StateReport {
         let stop_name =
             mic.name_kind == NameKind::Known && MIC_STOP_NAMES.contains(&mic.name.as_str());
         if stop_name {
+            // "Stop Voice" / "Cancel voice connection" explicitly name a voice
+            // session (including while connecting before WASAPI capture opens),
+            // never a computer-use task.
+            if matches!(mic.name.as_str(), "Stop Voice" | "Cancel voice connection") {
+                return builder.voice_session(
+                    StopVia::ComposerMic,
+                    format!("the Mic button is named '{}'", mic.name),
+                );
+            }
             return builder.session_with_stop(
                 StopVia::ComposerMic,
                 snapshot.capture,
@@ -3000,7 +3009,10 @@ mod tests {
                 name
             );
         }
-        // A known stop name without active capture can stop work.
+        // Voice-specific stop names ("Stop Voice", "Cancel voice connection")
+        // stay Listening even before WASAPI capture opens (no false TaskRunning
+        // flash while connecting); generic "Stop Skydive" without active
+        // capture classifies as TaskRunning.
         for capture in [
             CaptureState::Inactive,
             CaptureState::NoSession,
@@ -3009,9 +3021,23 @@ mod tests {
             for name in MIC_STOP_NAMES {
                 let snapshot = fixtures::composer_voice(name, capture);
                 let report = evaluate_snapshot(&snapshot);
-                assert_eq!(report.state, SkydiveState::TaskRunning, "{name} {capture}");
+                let expected = if matches!(name, "Stop Voice" | "Cancel voice connection") {
+                    SkydiveState::Listening
+                } else {
+                    SkydiveState::TaskRunning
+                };
+                assert_eq!(report.state, expected, "{name} {capture}");
                 assert_eq!(report.detail.stop_via, Some(StopVia::ComposerMic));
-                assert_eq!(planned_composer_stop(&snapshot), SkydiveElement::Mic);
+                if expected == SkydiveState::Listening {
+                    assert_eq!(
+                        plan_invoke(&snapshot, InvokeAction::StopListening)
+                            .expect("planned")
+                            .element,
+                        SkydiveElement::Mic
+                    );
+                } else {
+                    assert_eq!(planned_composer_stop(&snapshot), SkydiveElement::Mic);
+                }
             }
         }
         // Any other name is not a stop button, microphone open or not: it is

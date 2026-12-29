@@ -734,6 +734,8 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
             },
         );
         worker.log = log;
+        let startup_shortcut = worker.engine.config().skydive_launch_shortcut.clone();
+        worker.apply_launch_shortcut(startup_shortcut.as_deref());
         worker.refresh_detection(false, "起動時プローブ");
         worker.refresh_skydive_now();
         worker.refresh_volume_suppression();
@@ -1193,12 +1195,16 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         }
 
         // 起動ショートカットを反映する（未設定・不正はそのまま/未設定として扱う）。
-        let shortcut = match normalized.skydive_launch_shortcut.as_deref().map(str::trim) {
+        self.apply_launch_shortcut(normalized.skydive_launch_shortcut.as_deref());
+
+        // 設定反映直後に抑止ゲートのポリシーとフック状態をそろえる。
+        self.refresh_volume_suppression();
+    }
+
+    fn apply_launch_shortcut(&mut self, raw: Option<&str>) {
+        let shortcut = match raw.map(str::trim) {
             None | Some("") => Ok(None),
-            Some(raw) => match ShortcutSpec::parse(raw) {
-                Ok(spec) => Ok(Some(spec)),
-                Err(err) => Err(err),
-            },
+            Some(text) => ShortcutSpec::parse(text).map(Some),
         };
         match shortcut {
             Ok(parsed) => self.engine.target_mut().set_launch_shortcut(parsed),
@@ -1207,9 +1213,6 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 format!("起動ショートカットの設定値が不正なため反映しません: {err}"),
             ),
         }
-
-        // 設定反映直後に抑止ゲートのポリシーとフック状態をそろえる。
-        self.refresh_volume_suppression();
     }
 
     /// DJI 音量＋抑止ゲートのポリシー更新・フック設置/解除・統計ログをまとめて行う.
@@ -3431,6 +3434,35 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(log.contains("匿名診断レポートを保存しました"));
+    }
+
+    #[test]
+    fn startup_applies_configured_launch_shortcut_to_target() {
+        let dir = TempDir::new("startup-shortcut");
+        let ui = MockUi::idle();
+        let worker = worker_with(
+            ui,
+            MockSender::new(),
+            AppConfig::default(),
+            dir.config_path(),
+        );
+        let loaded = worker
+            .engine()
+            .target()
+            .launch_shortcut()
+            .map(|s| s.canonical_string());
+        assert_eq!(loaded.as_deref(), Some("Ctrl+Shift+Space"));
+
+        let cleared = worker_with(
+            MockUi::idle(),
+            MockSender::new(),
+            AppConfig {
+                skydive_launch_shortcut: None,
+                ..AppConfig::default()
+            },
+            dir.config_path(),
+        );
+        assert_eq!(cleared.engine().target().launch_shortcut(), None);
     }
 
     #[test]

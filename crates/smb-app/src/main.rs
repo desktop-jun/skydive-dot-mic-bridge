@@ -85,8 +85,26 @@ fn main() -> ExitCode {
 /// 終了コード: 0 正常 / 2 引数不正 / 4 接続相手（親プロセス・同一ユーザー・
 /// トークン）の確認に失敗 / 5 それ以外の失敗.
 #[cfg(windows)]
+fn clear_app_starting_cursor() {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, PostQuitMessage, MSG};
+
+    // `#![windows_subsystem = "windows"]` の実行ファイルを ShellExecuteExW で
+    // 起動すると、Windows は GetMessage が呼ばれるまで最大 5〜7 秒間「砂時計
+    // （AppStarting）」カーソルを出し続ける。裏方モードはウィンドウを作らないため、
+    // PostQuitMessage(0) + GetMessageW で即座に起動完了（input-idle）を通知する。
+    let mut msg = MSG::default();
+    unsafe {
+        PostQuitMessage(0);
+        let _ = GetMessageW(&mut msg, HWND(0), 0, 0);
+    }
+}
+
+#[cfg(windows)]
 fn run_embedded_helper(args: &[String]) -> ExitCode {
     use smb_skydive_helper::cli::{parse, Command};
+
+    clear_app_starting_cursor();
 
     let mut full: Vec<String> = Vec::with_capacity(args.len() + 1);
     full.push("serve-pipe".to_string());
