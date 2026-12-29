@@ -54,12 +54,13 @@
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
   };
-  // 説明の文は「。」で終えて揃える（届いた文が句点・省略記号で終わっていなければ足す）。
+  const period = document.documentElement.lang === 'en' ? '.' : '。';
+  // 説明の文は句点で終えて揃える（届いた文が句点・省略記号で終わっていなければ足す）。
   // 1 行が 1 文の箇条になっているものは、それぞれの行末に付ける。
   const withPeriod = (line) => {
     const trimmed = line.replace(/\s+$/, '');
     if (!trimmed) return '';
-    return /[。．.！!？?…]$/.test(trimmed) ? trimmed : `${trimmed}。`;
+    return /[。．.！!？?…]$/.test(trimmed) ? trimmed : trimmed + period;
   };
   const helpText = (text) => String(text || '').replace(/\s+$/, '').split('\n').map(withPeriod).join('\n');
   // 説明の文を入れる。文がなければ「?」ごと隠す。開いている最中なら中身も更新する。
@@ -106,8 +107,8 @@
   };
 
   const nameEditor = (tx) => {
-    const input = el('input', { type: 'text', value: tx.user_name, maxLength: 32, placeholder: '名前（空欄で既定名）' });
-    input.setAttribute('aria-label', 'マイクの名前');
+    const input = el('input', { type: 'text', value: tx.user_name, maxLength: 32, placeholder: t('namePlaceholder') });
+    input.setAttribute('aria-label', t('micName'));
     const finish = (save) => {
       if (editing !== tx.slot) return;
       editing = null;
@@ -125,7 +126,7 @@
 
   const helpButton = (label, text) => {
     const button = el('button', { type: 'button', className: 'help', textContent: '?' });
-    button.setAttribute('aria-label', `${label} の説明`);
+    button.setAttribute('aria-label', t('help', label));
     button.dataset.help = helpText(text);
     return button;
   };
@@ -140,7 +141,7 @@
       title.append(el('span', { className: 'tx-name', textContent: tx.name }));
       if (tx.can_rename) {
         const edit = el('button', {
-          type: 'button', className: 'link', textContent: '名前を変更',
+          type: 'button', className: 'link', textContent: t('rename'),
           onclick: () => {
             editing = tx.slot;
             renderCards(lastTx);
@@ -149,7 +150,7 @@
             input.select();
           },
         });
-        edit.setAttribute('aria-label', `${tx.name} の名前を変更`);
+        edit.setAttribute('aria-label', t('renameMic', tx.name));
         head.append(el('span', { className: 'row-value' }, edit));
       }
     }
@@ -159,33 +160,33 @@
     const actions = el('span', { className: 'row-value' }, badge);
     if (tx.can_register) {
       actions.append(el('button', {
-        type: 'button', className: 'btn', textContent: '登録…', ariaLabel: `このマイクを登録（${tx.name}）`,
+        type: 'button', className: 'btn', textContent: t('register'), ariaLabel: t('registerMic', tx.name),
         onclick: () => {
           if (!tx.register_needs_confirm) return send('register_tx', { slot: tx.slot, confirmed: true });
-          ask('マイクを特定できていません',
-            'このマイクの固有番号は確認できていません。いま接続している1台として登録しますか？\n\n・マイクが2台つながっていると、別のマイクの操作も同じ扱いになります。\n・受信機の再接続・2台目の接続・スリープ復帰で自動的に解除されます。',
-            '登録する', () => send('register_tx', { slot: tx.slot, confirmed: true }));
+          ask(t('unknownMic'),
+            t('registerWarning'),
+            t('registerConfirm'), () => send('register_tx', { slot: tx.slot, confirmed: true }));
         },
       }));
     }
     if (tx.can_clear) {
-      actions.append(el('button', { type: 'button', className: 'link', textContent: '解除', ariaLabel: `登録を解除（${tx.name}）`, onclick: () => send('clear_tx', { slot: tx.slot }) }));
+      actions.append(el('button', { type: 'button', className: 'link', textContent: t('unregister'), ariaLabel: t('unregisterMic', tx.name), onclick: () => send('clear_tx', { slot: tx.slot }) }));
     }
-    const metaLabel = el('span', { className: 'row-label', textContent: '登録' });
+    const metaLabel = el('span', { className: 'row-label', textContent: t('registration') });
     // ゲージ生値は向きが未確認のため、残量の段階表示にはしない（説明の中に文字で出す）。
-    if (tx.battery) metaLabel.append(helpButton('電池', tx.battery.text || tx.battery.label));
+    if (tx.battery) metaLabel.append(helpButton(t('battery'), tx.battery.text || tx.battery.label));
     const meta = el('div', { className: 'row' }, metaLabel, actions);
 
     const input = el('input', { type: 'checkbox', className: 'switch', checked: tx.mode === 'skydive', disabled: !tx.can_mode });
     input.setAttribute('role', 'switch');
-    input.setAttribute('aria-label', `下ボタンで Skydive を操作（${tx.name}）`);
+    input.setAttribute('aria-label', t('controlMic', tx.name));
     input.onchange = () => {
       const mode = input.checked ? 'skydive' : 'normal';
       input.checked = !input.checked;
       send('set_tx_mode', { slot: tx.slot, mode });
     };
-    const controlLabel = el('span', { className: 'row-label', textContent: '下ボタンで Skydive を操作' });
-    if (tx.mode_reason) controlLabel.append(helpButton('下ボタンで Skydive を操作', tx.mode_reason));
+    const controlLabel = el('span', { className: 'row-label', textContent: $('control-name').textContent });
+    if (tx.mode_reason) controlLabel.append(helpButton($('control-name').textContent, tx.mode_reason));
     const control = el('label', { className: 'row' }, controlLabel, input);
     return el('article', { className: 'group tx' }, head, meta, control);
   };
@@ -226,7 +227,7 @@
       .filter(([, down]) => down)
       .map(([name]) => name);
   const IS_MODIFIER = /^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/;
-  const PROMPT = 'キーを同時に押してください（Esc でキャンセル）';
+  const PROMPT = t('pressKeys');
 
   let savedShortcut = '';
   let defaultShortcut = '';
@@ -247,8 +248,8 @@
     $('recorder-hint').classList.toggle('problem', problem);
   };
   const showSaved = () => {
-    showKeys(savedShortcut ? savedShortcut.split('+') : [], '未設定');
-    $('recorder').setAttribute('aria-label', `起動ショートカット: ${savedShortcut || '未設定'}。押すとキーの記録を始めます`);
+    showKeys(savedShortcut ? savedShortcut.split('+') : [], t('unset'));
+    $('recorder').setAttribute('aria-label', t('recordShortcut', savedShortcut || t('unset')));
   };
   const stopRecording = (message = '', problem = false) => {
     recording = false;
@@ -260,12 +261,12 @@
     recording = true;
     $('recorder').classList.add('recording');
     $('recorder').focus();
-    showKeys([], 'キーを入力…');
+    showKeys([], t('enterKeys'));
     hint(PROMPT);
   };
   const saveShortcut = (shortcut) => {
     send('set_shortcut', { shortcut });
-    toast(shortcut ? `起動ショートカットを ${shortcut} にします` : '起動ショートカットを解除します');
+    toast(shortcut ? t('newShortcut', shortcut) : t('clearShortcut'));
   };
 
   const onRecorderKey = (event) => {
@@ -281,15 +282,15 @@
     event.stopPropagation();
     const held = modifiers(event);
     if (event.type === 'keyup' || IS_MODIFIER.test(event.code)) {
-      showKeys(held, 'キーを入力…');
+      showKeys(held, t('enterKeys'));
       return;
     }
     if (event.repeat) return;
     swallow = event.code;
     if (event.code === 'Escape' && held.length === 0) return stopRecording();
     const key = keyName(event.code);
-    if (!key) return hint('このキーは使えません。英数字・F1〜F24・Space・矢印キーなどと組み合わせてください', true);
-    if (held.length === 0) return hint('Ctrl / Alt / Shift / Win のいずれかと組み合わせて押してください', true);
+    if (!key) return hint(t('invalidKey'), true);
+    if (held.length === 0) return hint(t('needModifier'), true);
     const shortcut = [...held, key].join('+');
     savedShortcut = shortcut;
     stopRecording();
@@ -297,7 +298,7 @@
   };
   window.addEventListener('keydown', onRecorderKey, true);
   window.addEventListener('keyup', onRecorderKey, true);
-  const INTERRUPTED = '記録を中止しました。ほかのアプリが使っているキーは記録できないことがあります。Skydive の標準キーは「既定」ボタンで設定できます';
+  const INTERRUPTED = t('interrupted');
   window.addEventListener('blur', () => { if (recording) stopRecording(INTERRUPTED, true); });
 
   function renderLog(lines) {
@@ -329,7 +330,7 @@
     setText('next-press', status.next_press);
     const remaining = next.listening.remaining_s;
     $('limit').hidden = remaining === null;
-    if (remaining !== null) setText('limit', `自動停止まで ${clock(remaining)}`);
+    if (remaining !== null) setText('limit', t('remaining', clock(remaining)));
     $('hero-shortcut').hidden = status.attention !== 'configure_shortcut';
     $('hero-dismiss').hidden = !status.can_dismiss;
     $('hero-begin').hidden = !(status.attention === 'grant_consent' && next.consent.can_begin && !next.consent.pending);
@@ -340,23 +341,23 @@
     const connect = $('hero-enable-helper');
     connect.hidden = !needConnect;
     connect.disabled = helperBusy;
-    setText('hero-enable-helper', helperBusy ? '確認中…' : CONNECT);
+    setText('hero-enable-helper', helperBusy ? t('checking') : CONNECT);
     setHelp('status-help', needConnect ? CONNECT_HELP : '');
   }
 
-  const CONNECT = 'Skydive に接続…';
-  const CONNECT_HELP = 'Skydive は管理者権限で動いているため、そのままではこのアプリから操作できません。\n「Skydive に接続…」を押すと Windows の管理者確認が出ます。「はい」を選ぶと、ボタンを押す操作だけを行う小さなヘルパーが Skydive につながります。';
-  const CONNECTED_HELP = 'ボタンを押す操作だけを行う小さなヘルパーを通じて、Skydive につながっています。\n「切断」を押すと、下ボタンで Skydive を操作できなくなります。';
-  const DIRECT_HELP ='このアプリから Skydive をそのまま操作できています。管理者の確認は必要ありません。';
+  const CONNECT = $('enable-helper').textContent;
+  const CONNECT_HELP = t('connectTip');
+  const CONNECTED_HELP = t('connectedTip');
+  const DIRECT_HELP = t('directTip');
 
   function renderSkydiveHelper(helper) {
     // Windows の音声セッションで確かめたマイクの使用状態。取得できていないときは「未確認」。
     const mic = $('sky-mic');
     const [micClass, micText, micFull] = helper.mic_active === true
-      ? ['badge dot accent', '使用中', 'いま Skydive がマイクを使っています']
+      ? ['badge dot accent', t('inUse'), t('inUseLabel')]
       : helper.mic_active === false
-        ? ['badge', '未使用', 'いま Skydive はマイクを使っていません']
-        : ['badge', '未確認', 'マイクの使用状態は未確認です'];
+        ? ['badge', t('notInUse'), t('notInUseLabel')]
+        : ['badge', t('unknown'), t('unknownLabel')];
     mic.className = micClass;
     mic.textContent = micText;
     mic.setAttribute('aria-label', micFull);
@@ -366,12 +367,12 @@
     const direct = !busy && !connected && !helper.permission_required && ['idle', 'listening', 'task_running'].includes(helper.skydive);
     const badge = $('sky-helper');
     const [tone, text] = connected || direct
-      ? ['ok', '接続済み']
+      ? ['ok', t('connected')]
       : busy
-        ? ['accent', '確認中…']
+        ? ['accent', t('checking')]
         : helper.status === 'error'
-          ? ['danger', '接続できませんでした']
-          : ['muted', '未接続'];
+          ? ['danger', t('failed')]
+          : ['muted', t('disconnected')];
     badge.className = `badge dot ${tone}`;
     badge.textContent = text;
     // PID や直近の結果などの詳しい内容は「?」の中に出す。
@@ -449,10 +450,10 @@
     $('autostart').checked = s.autostart;
     savedShortcut = s.shortcut;
     defaultShortcut = s.default_shortcut;
-    $('shortcut-default').title = `既定のキー（${s.default_shortcut}）に戻す`;
+    $('shortcut-default').title = t('restoreShortcut', s.default_shortcut);
     if (!recording) showSaved();
     renderLimit(next.listening.max_minutes);
-    setHelp('limit-text', 'このアプリが始めた聞き取りを、決めた時間がたつと自動で止めます。\nオフにすると自動では止めません。');
+    setHelp('limit-text', t('timerTip'));
 
     // 行は「名前 ?」と、右に点つきの短い値。詳しい内容は「?」の中に出す。
     $('detection').replaceChildren(...next.detection.map((d) => el('div', { className: 'row' },
@@ -462,11 +463,11 @@
 
     // 機能の確認状態は件数だけを 1 行に出し、内訳は「?」の中に出す。
     const verified = next.capabilities.filter((c) => c.tone === 'ok').length;
-    setText('capabilities', `${verified} / ${next.capabilities.length} 件を確認済み`);
+    setText('capabilities', t('verified', verified, next.capabilities.length));
     setHelp('capabilities-help', next.capabilities.map((c) => `${c.label}: ${c.state}`).join('\n'));
     renderLog(next.log);
     setText('about', `Skydive Mic Bridge v${next.version}`);
-    $('about').title = `設定: ${s.config_path}`;
+    $('about').title = t('configPath', s.config_path);
 
     if (pressSeq !== null && next.press > pressSeq) flash($('hero'));
     pressSeq = next.press;
@@ -511,9 +512,9 @@
   $('begin').onclick = () => send('begin_press_to_consent');
   $('hero-begin').onclick = () => send('begin_press_to_consent');
   $('cancel').onclick = () => send('cancel_press_to_consent');
-  $('revoke').onclick = () => ask('許可を取り消しますか？',
-    'この受信機の下ボタンでは Skydive を操作できなくなります。もう一度使うには、下ボタンを押して許可し直してください。',
-    '取り消す', () => send('revoke_receiver_consent'));
+  $('revoke').onclick = () => ask(t('askRevoke'),
+    t('revokeWarning'),
+    t('revoke'), () => send('revoke_receiver_consent'));
   $('hero-shortcut').onclick = () => { showTab('settings'); $('recorder').focus(); };
   $('hero-dismiss').onclick = () => send('dismiss_guard_warning');
   $('guard-dismiss').onclick = () => send('dismiss_guard_warning');
@@ -533,8 +534,8 @@
         minutes.push(max);
         minutes.sort((a, b) => a - b);
       }
-      const options = minutes.map((n) => limitOption(String(n), `${n}分後`));
-      options.push(limitOption('off', 'オフ'), limitOption('custom', '時間を指定…'));
+      const options = minutes.map((n) => limitOption(String(n), t('afterMinutes', n)));
+      options.push(limitOption('off', t('off')), limitOption('custom', t('custom')));
       select.replaceChildren(...options);
     }
     select.value = limitOpen ? 'custom' : (max === null ? 'off' : String(max));
@@ -564,7 +565,7 @@
     event.preventDefault();
     if (!limitOpen) return;
     const minutes = Number($('minutes').value);
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return toast('上限時間は 1〜1440 の整数（分）で入力してください');
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return toast(t('invalidLimit'));
     send('set_max_listening_minutes', { minutes });
     closeLimit();
   };
@@ -576,18 +577,18 @@
   // Skydive への接続（ボタン操作用ヘルパーの有効化。初回のみ UAC 確認）と切断。
   const enableHelper = () => {
     send('enable_skydive_helper');
-    toast('Windows の管理者確認が出ます。「はい」を選ぶと Skydive に接続します');
+    toast(t('connecting'));
   };
   $('hero-enable-helper').onclick = enableHelper;
   $('enable-helper').onclick = enableHelper;
   $('disable-helper').onclick = () => {
     send('disable_skydive_helper');
-    toast('Skydive との接続を切ります');
+    toast(t('disconnecting'));
   };
   $('copy-log').onclick = () => send('copy_log');
   $('export').onclick = () => {
     send('export_diagnostics');
-    toast('診断レポートを保存します。保存先はログに表示されます');
+    toast(t('saving'));
   };
   $('exit').onclick = () => send('exit');
 

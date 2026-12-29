@@ -9,6 +9,7 @@
 
 pub mod autostart;
 pub mod bridge;
+mod locale;
 pub mod model;
 pub mod runtime;
 pub mod shell_state;
