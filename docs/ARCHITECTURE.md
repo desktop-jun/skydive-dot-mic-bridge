@@ -155,7 +155,7 @@ The zero-driver HID press carries no transmitter identity, so the unit the user 
 - `lower_short_press`, `lower_double_press`, `lower_long_press`
 - `battery_telemetry`, `audio_mode_telemetry`
 
-On the standard RX (`2CA3:4015`), a receiver-connect event marks `lower_short_press` as `Verified` using real-device evidence; other capabilities remain as configured. `set_double_press_verified` is driven by the persisted user setting `double_press_verified` (default `false`).
+The app enables `lower_short_press` when every connected receiver is one of the two device IDs verified on hardware (`2CA3:4015` or `2CA3:4011`). The engine reevaluates the capability as it handles topology events, before processing subsequent button events from the same batch. An empty topology or an unverified receiver such as `2CA3:4115` keeps it `Unverified`. The persisted user setting `double_press_verified` (default `false`) controls the separate double-press capability.
 
 ## VolumeSuppressionGate
 
@@ -253,7 +253,8 @@ sequenceDiagram
 - **Lifetime.** The helper watches the parent process handle (`WaitForMultipleObjects`) and exits when the parent dies or the pipe breaks (no orphans). `smb-app.exe` sends `Shutdown` in `disable_helper()`, in `RuntimeCommand::Shutdown`, and in `Drop`.
 - **Single-shot CLI kept.** `smb-skydive-helper.exe` still offers `snapshot`, `invoke mic`, `invoke stop`, `serve-pipe`, and `--self-check` without the embedded mode; real-device `invoke mic` (Idle → Listening) and `invoke stop` (Listening → Idle) were confirmed with exit 0. Its `--self-check` includes named-pipe round-trip checks against a fake `SkydiveUiBackend`.
 - **Tests of the embedded mode.** `crates/smb-app/tests/embedded_helper.rs` spawns the real `smb-app.exe` binary with `--skydive-helper` as a non-elevated child, performs the handshake / `ping` / `shutdown` and checks exit 0 (and exit 4 for a wrong token or a foreign `--parent-pid`, exit 2 for bad arguments). No `invoke` is ever sent and the live Skydive window is never touched.
-- **Residual risk.** The helper is unsigned; UAC confirms elevation but not a publisher (see `SECURITY.md`). Connecting from `smb-app.exe` through UAC to a live `serve-pipe` helper and controlling Skydive through it (start/stop listening) were verified on real hardware using the stand-alone `smb-skydive-helper.exe serve-pipe` form; the embedded `--skydive-helper` path has not been exercised through UAC on hardware yet — it is covered by the non-elevated integration test above (see `COMPATIBILITY.md`).
+- **Hardware verification.** The separate helper started and stopped listening on hardware. The v0.2.0 embedded helper reached UAC elevation, pipe connection and Skydive idle status. Start and stop through that helper still need hardware verification. See [compatibility](COMPATIBILITY.md).
+- **Unsigned executable.** The helper runs from an unsigned executable. See [security](../SECURITY.md).
 - **Status model additions (`smb-core`).** `NoActionReason::SkydivePermissionRequired` (`skydive_permission_required`, `SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA`), `Attention::AllowSkydiveControl`, and `StatusFacts` / `BridgeStatus` fields `skydive_permission_required: bool` and `skydive_mic_active: Option<bool>`.
 
 ## Adding a new capability or target

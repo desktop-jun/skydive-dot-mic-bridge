@@ -401,6 +401,7 @@ pub struct BridgeEngine<T: ActionTarget, A: ReceiverAdapter> {
     resolver: TxIdentityResolver,
     gate: ModeGate,
     capabilities: CapabilityMatrix,
+    short_press_verifier: Option<fn(&str) -> bool>,
     recognizer: GestureRecognizer,
     guard: ListenGuard,
     connected_rx: BTreeSet<String>,
@@ -451,6 +452,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             resolver: TxIdentityResolver::new(),
             gate,
             capabilities: CapabilityMatrix::default(),
+            short_press_verifier: None,
             recognizer,
             guard: ListenGuard::new(),
             connected_rx: BTreeSet::new(),
@@ -474,6 +476,16 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
     /// Create an engine with [`AppConfig::default`].
     pub fn with_defaults(adapter: A, target: T) -> Self {
         Self::new(adapter, target, AppConfig::default())
+    }
+
+    /// Derive short-press support from the connected receiver instances.
+    ///
+    /// An empty topology or an unverified receiver keeps short press
+    /// unverified. Without this verifier, callers manage the capability
+    /// explicitly with [Self::set_capability].
+    pub fn with_short_press_verifier(mut self, verifier: fn(&str) -> bool) -> Self {
+        self.short_press_verifier = Some(verifier);
+        self
     }
 
     /// Current configuration snapshot.
@@ -651,6 +663,20 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             _ => {}
         }
         events
+    }
+
+    fn refresh_short_press_capability(&mut self) -> Vec<EngineEvent> {
+        let Some(verify) = self.short_press_verifier else {
+            return Vec::new();
+        };
+        let verified =
+            !self.connected_rx.is_empty() && self.connected_rx.iter().all(|id| verify(id));
+        let state = if verified {
+            SupportState::Verified
+        } else {
+            SupportState::Unverified
+        };
+        self.set_capability(Capability::LowerShortPress, state)
     }
 
     /// 下部リンクボタンの二連続押下を実機で確認済みかどうかを設定する。
@@ -1262,6 +1288,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         events.extend(self.end_pending_consent(ConsentCancelReason::TopologyChanged));
         self.telemetry_by_rx.remove(&rx_instance_id);
         self.connected_rx.insert(rx_instance_id.clone());
+        events.extend(self.refresh_short_press_capability());
         if let Some(serial) = rx_serial {
             self.rx_serial.insert(rx_instance_id.clone(), Some(serial));
         } else {
@@ -1301,6 +1328,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         events.extend(self.end_pending_consent(ConsentCancelReason::TopologyChanged));
         self.telemetry_by_rx.remove(rx_instance_id);
         self.connected_rx.remove(rx_instance_id);
+        events.extend(self.refresh_short_press_capability());
         self.observations_by_rx.remove(rx_instance_id);
         self.rx_serial.remove(rx_instance_id);
         self.audio_routing.remove(rx_instance_id);
@@ -1326,7 +1354,11 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         rx_serial: Option<String>,
         observations: Vec<TxObservation>,
     ) -> Vec<EngineEvent> {
-        self.connected_rx.insert(rx_instance_id.clone());
+        let added_receiver = self.connected_rx.insert(rx_instance_id.clone());
+        let mut events = Vec::new();
+        if added_receiver {
+            events.extend(self.refresh_short_press_capability());
+        }
         let rx_serial =
             rx_serial.or_else(|| self.rx_serial.get(&rx_instance_id).cloned().flatten());
         if rx_serial.is_some() {
@@ -1348,7 +1380,8 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             telemetry.retain(|slot, _| normalized.iter().any(|obs| obs.slot == *slot));
         }
         self.observations_by_rx.insert(rx_instance_id, normalized);
-        self.refresh_topology(true)
+        events.extend(self.refresh_topology(true));
+        events
     }
 
     fn on_transmitter_telemetry(

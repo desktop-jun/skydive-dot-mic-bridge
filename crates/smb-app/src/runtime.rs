@@ -29,6 +29,7 @@ use smb_core::mode::TxMode;
 use smb_core::status::PressFeedback;
 use smb_core::target::{ActionTarget, GuardEvent, GuardTrigger, TargetResult};
 use smb_core::volume_suppression::{VolumeSuppressionGate, VolumeSuppressionStats};
+use smb_core::{parse_device_id, RxKind};
 use smb_dji::adapter::ReceiverAdapter;
 use smb_dji::duml::ReceiverModel;
 use smb_dji::engine::{BridgeEngine, EngineEvent};
@@ -656,7 +657,8 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
         let mut options = options;
         options.config.master_enabled = true;
         let mut worker = Self {
-            engine: BridgeEngine::new(adapter, target, options.config),
+            engine: BridgeEngine::new(adapter, target, options.config)
+                .with_short_press_verifier(is_verified_short_press_rx_instance),
             probe,
             autostart: {
                 // 起動時は現在状態を読むだけ。書かない。
@@ -1891,14 +1893,6 @@ impl<A: ReceiverAdapter, T: RuntimeTarget, P: DetectionProbe> RuntimeWorker<A, T
                 if !self.connected_rx.contains(rx_instance_id) {
                     self.connected_rx.push(rx_instance_id.clone());
                 }
-                // 実機で確認済みの標準 RX（VID 0x2CA3 / PID 0x4015）では、HID COL01 の
-                // 下部リンク短押し（Consumer:Volume Increment）を検証済み能力として扱う。
-                if is_standard_rx_instance(rx_instance_id) {
-                    let events = self
-                        .engine
-                        .set_capability(Capability::LowerShortPress, SupportState::Verified);
-                    self.process_events(events);
-                }
                 format!("RX が接続されました: {rx_instance_id}")
             }
             EngineEvent::ReceiverDisconnected { rx_instance_id } => {
@@ -2176,10 +2170,14 @@ fn publish(
     }
 }
 
-/// 標準 RX（DJI VID `0x2CA3` / PID `0x4015`）のインスタンス ID かどうか。
-fn is_standard_rx_instance(rx_instance_id: &str) -> bool {
-    let lower = rx_instance_id.to_ascii_lowercase();
-    lower.contains("vid_2ca3") && lower.contains("pid_4015")
+/// 下ボタン短押し（HID COL01 `06 01`）が実機で確認済みの DJI RX
+/// （VID `0x2CA3`、標準 RX PID `0x4015` とモバイル RX PID `0x4011`）の
+/// インスタンス ID かどうか。未知 PID（`0x4115` 等）は false（fail-closed）。
+fn is_verified_short_press_rx_instance(rx_instance_id: &str) -> bool {
+    matches!(
+        parse_device_id(rx_instance_id).map(|device| device.kind()),
+        Some(RxKind::StandardRx4015 | RxKind::MobileRx4011)
+    )
 }
 
 /// ワーカーを専用スレッドで起動する。最初のスナップショットが共有状態に
@@ -2659,9 +2657,6 @@ mod tests {
         let tx_id = TxId::hardware_serial(tx_serial).expect("valid serial");
         worker
             .engine_mut()
-            .set_capability(Capability::LowerShortPress, SupportState::Verified);
-        worker
-            .engine_mut()
             .adapter_mut()
             .connect_receiver("rx-1", Some("RX000000000001"));
         let events = worker.engine_mut().poll();
@@ -2678,6 +2673,9 @@ mod tests {
         );
         let events = worker.engine_mut().poll();
         worker.process_events(events);
+        worker
+            .engine_mut()
+            .set_capability(Capability::LowerShortPress, SupportState::Verified);
         let events = worker.engine_mut().set_master_enabled(true);
         worker.process_events(events);
         let events = worker.engine_mut().set_tx_mode(&tx_id, TxMode::Skydive);
@@ -4027,6 +4025,10 @@ mod tests {
 
     /// 実機ライブアダプタが報告する標準 RX（VID 0x2CA3 / PID 0x4015）の HID パス。
     const STD_RX: &str = r"\\?\hid#vid_2ca3&pid_4015&mi_03&col01#test";
+    /// 実機ライブアダプタが報告するモバイル RX（VID 0x2CA3 / PID 0x4011）の HID パス。
+    const MOBILE_RX: &str = r"\\?\HID#VID_2CA3&PID_4011&MI_00&COL01#mobile";
+    /// 下ボタン短押しが実機未確認の RX（VID 0x2CA3 / PID 0x4115）の HID パス。
+    const UNVERIFIED_RX: &str = r"\\?\HID#VID_2CA3&PID_4115&MI_05&COL01#unknown";
 
     fn connect_live_rx(worker: &mut TestWorker, rx: &str) {
         worker.engine_mut().adapter_mut().connect_receiver(rx, None);
@@ -4498,6 +4500,142 @@ mod tests {
         assert!(snapshot.tx_cards[0].can_reconfirm_register);
         assert!(!snapshot.tx_cards[0].can_toggle_mode);
         assert!(!snapshot.tx_cards[1].can_reconfirm_register);
+    }
+
+    #[test]
+    fn mobile_receiver_pid_4011_verifies_short_press_and_fires_after_consent() {
+        use smb_core::status::{BridgeVisualState, FeedbackKind, NoActionReason};
+
+        let dir = TempDir::new("mobile-rx");
+        let ui = MockUi::idle();
+        let mut worker = worker_with(
+            ui.clone(),
+            MockSender::new(),
+            enabled_config(),
+            dir.config_path(),
+        );
+        assert_eq!(
+            worker.engine().capabilities().lower_short_press,
+            SupportState::Unverified
+        );
+        connect_live_rx(&mut worker, MOBILE_RX);
+        let snapshot = worker.snapshot();
+        assert!(snapshot.rx.connected);
+        assert_eq!(
+            worker.engine().capabilities().lower_short_press,
+            SupportState::Verified
+        );
+        // 二連続押下は実機未確認のまま（短押しのみ）。
+        assert_eq!(
+            worker.engine().capabilities().lower_double_press,
+            SupportState::Unverified
+        );
+
+        // 許可前: 押しても何もせず、理由が届く。
+        press_rx_hid(&mut worker, MOBILE_RX, 1_000);
+        assert!(ui.calls().is_empty());
+        assert_eq!(
+            worker.snapshot().last_feedback.and_then(|f| f.reason),
+            Some(NoActionReason::NeedsConsent)
+        );
+
+        // 「下ボタンを押して許可」: 最初の押下は許可だけで、Skydive を操作しない。
+        worker.handle_command(RuntimeCommand::BeginPressToConsent);
+        press_rx_hid(&mut worker, MOBILE_RX, 10_000);
+        assert!(ui.calls().is_empty());
+        let snapshot = worker.snapshot();
+        assert!(snapshot.consent.has_consent);
+        assert!(snapshot.consent.button_control);
+        assert_eq!(
+            snapshot.last_feedback.map(|f| f.kind),
+            Some(FeedbackKind::ConsentGranted)
+        );
+        assert_eq!(snapshot.status.state, BridgeVisualState::Ready);
+
+        // 次の押下から Skydive を操作できる（モバイル RX でも短押しが発火する）。
+        press_rx_hid(&mut worker, MOBILE_RX, 20_000);
+        assert_eq!(ui.calls(), vec!["start"]);
+        let snapshot = worker.snapshot();
+        assert_eq!(snapshot.status.state, BridgeVisualState::Listening);
+        // 次の押下で止まる。
+        press_rx_hid(&mut worker, MOBILE_RX, 30_000);
+        assert_eq!(ui.calls(), vec!["start", "stop"]);
+    }
+
+    #[test]
+    fn unknown_receiver_pid_4115_stays_unverified_and_does_not_fire() {
+        use smb_core::status::NoActionReason;
+
+        let dir = TempDir::new("unknown-rx");
+        let ui = MockUi::idle();
+        let mut worker = worker_with(
+            ui.clone(),
+            MockSender::new(),
+            enabled_config(),
+            dir.config_path(),
+        );
+        connect_live_rx(&mut worker, UNVERIFIED_RX);
+        assert_eq!(
+            worker.engine().capabilities().lower_short_press,
+            SupportState::Unverified
+        );
+        assert_eq!(
+            worker.engine().capabilities().lower_double_press,
+            SupportState::Unverified
+        );
+        assert!(!is_verified_short_press_rx_instance(UNVERIFIED_RX));
+        assert!(!is_verified_short_press_rx_instance(
+            r"\\?\hid#vid_1234&pid_4011&mi_00&col01#other-vendor"
+        ));
+        assert!(!is_verified_short_press_rx_instance(
+            r"\\?\hid#vid_2ca3&pid_9999&mi_00&col01#pid_4011"
+        ));
+
+        press_rx_hid(&mut worker, UNVERIFIED_RX, 1_000);
+        assert!(ui.calls().is_empty());
+        assert_eq!(
+            worker.snapshot().last_feedback.and_then(|f| f.reason),
+            Some(NoActionReason::NeedsConsent)
+        );
+        // 未確認の受信機には下ボタン操作を許可できない。
+        worker.handle_command(RuntimeCommand::BeginPressToConsent);
+        assert!(!worker.snapshot().consent.pending);
+        press_rx_hid(&mut worker, UNVERIFIED_RX, 10_000);
+        assert!(!worker.snapshot().consent.has_consent);
+        assert!(ui.calls().is_empty());
+    }
+
+    #[test]
+    fn switching_from_mobile_to_unverified_receiver_does_not_carry_over_short_press() {
+        use smb_core::status::NoActionReason;
+
+        let dir = TempDir::new("rx-swap");
+        let ui = MockUi::idle();
+        let mut config = enabled_config();
+        assert!(config.grant_receiver_consent(UNVERIFIED_RX, 1));
+        let mut worker = worker_with(ui.clone(), MockSender::new(), config, dir.config_path());
+        connect_live_rx(&mut worker, MOBILE_RX);
+        assert_eq!(
+            worker.engine().capabilities().lower_short_press,
+            SupportState::Verified
+        );
+
+        // 抜き差しと押下が同じ読み取りに入っても、受信機の許可は引き継がない。
+        let adapter = worker.engine_mut().adapter_mut();
+        adapter.disconnect_receiver(MOBILE_RX);
+        adapter.connect_receiver(UNVERIFIED_RX, None);
+        press_rx_hid(&mut worker, UNVERIFIED_RX, 10_000);
+        assert_eq!(worker.engine().sole_receiver(), Some(UNVERIFIED_RX));
+        assert!(worker.snapshot().consent.button_control);
+        assert_eq!(
+            worker.engine().capabilities().lower_short_press,
+            SupportState::Unverified
+        );
+        assert_eq!(
+            worker.snapshot().last_feedback.and_then(|f| f.reason),
+            Some(NoActionReason::CapabilityUnverified)
+        );
+        assert!(ui.calls().is_empty());
     }
 
     #[test]

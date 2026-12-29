@@ -1,10 +1,10 @@
 # Skydive Mic Bridge
 
-[日本語](README.md) · v0.2.0 · Windows 11 x64 · [MIT](LICENSE)
+[日本語](README.md) · v0.2.1 · Windows 11 x64 · [MIT](LICENSE)
 
 Press the **lower link button** on a DJI Mic Mini 2S once to start voice input in Skydive for Windows. Press it again to stop.
 
-**Supports both the Standard Receiver and the Mobile Receiver.** Zero-driver single-press detection over Windows HID has been verified on real hardware for both receivers.
+**Supports both the Standard Receiver and the Mobile Receiver.** Just plug in the receiver you already use via USB — no Bluetooth pairing with Windows and no extra drivers needed (zero-driver single-press detection verified on real hardware for both receivers).
 
 [Getting started](#getting-started) · [Supported receivers](#supported-receivers) · [Safety and privacy](#safety-and-privacy) · [Hardware testing](#hardware-testing)
 
@@ -36,7 +36,7 @@ Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (t
 
 ## Supported receivers
 
-| DJI Mic Mini 2S | USB ID | Lower-button single press |
+| DJI Mic Mini 2S | USB ID | Lower-button single-press detection |
 | --- | --- | --- |
 | **Standard Receiver** | `2CA3:4015` | Verified on hardware |
 | **Mobile Receiver** | `2CA3:4011` | Verified on hardware |
@@ -65,9 +65,9 @@ In this mode, WebView2 is never started, HID devices are not opened, and setting
 
 ## Hardware testing
 
-| Area | Verified on hardware | Not yet re-verified in v0.2.0 |
+| Area | Verified on hardware | Not yet re-verified in v0.2.1 |
 | --- | --- | --- |
-| Skydive integration | Starting and stopping voice input verified with the previous separate-helper build (negligible CPU load) | UAC elevation of the integrated single-binary helper (`--skydive-helper`) |
+| Skydive integration | Voice input start and stop with the separate helper. UAC elevation, connection and idle status with the v0.2.0 embedded helper | Voice input start and stop through the embedded helper. The v0.2.1 mobile receiver fix passes automated tests |
 | Volume suppression | Suppressing Volume-Up from the lower button | New automatic-only suppression policy |
 
 The read-only self-check (`--self-check`) has also been verified on hardware.

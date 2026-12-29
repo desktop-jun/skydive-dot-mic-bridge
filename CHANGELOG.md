@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-29
+
+### Fixed
+
+- The mobile receiver (`2CA3:4011`) is now eligible for Skydive control by a lower-button single press after user consent. In 0.2.0 the app received the press but rejected it as unverified.
+- The app rechecks short-press support when receivers connect or disconnect. Switching to an unverified receiver such as `2CA3:4115` blocks short-press actions.
+
+Hardware testing for the 0.2.0 embedded helper reached UAC elevation, connection and idle status. The 0.2.1 fix has automated start and stop coverage with a simulated Skydive UI. See [compatibility and hardware verification](docs/COMPATIBILITY.md).
+
 ## [0.2.0] - 2026-12-29
 
 ### Added
@@ -35,7 +44,7 @@ The new window and tray have not been launched on hardware.
 - When the state is `Unknown`, the Skydive card says why and what to do (administrator rights → enable the helper; microphone in use but no stop button identified → stop it in Skydive; otherwise a screen in transition or an unknown one).
 - The status no longer flashes orange ("状態を読めません") for a moment while Skydive animates from idle to listening. When a settled state is followed by an unreadable one that is not a permission block, the dashboard keeps showing the settled state for up to 2.5 s (`TRANSITION_GRACE_MS`) and only then turns orange. This is display only: a press is still judged on a fresh read and does nothing while the screen cannot be read. A permission block (UIPI) and an unreadable screen at start-up are shown at once, as before.
 
-Hardware check (project, 2026-12-27, before the changes above): `smb-app.exe` → UAC → `smb-skydive-helper.exe` over the named pipe started and stopped listening in the real `Skydive.exe` (`ListeningStarted` / `ListeningStopped`), Volume-Up suppression worked 9 times, and with the performance fix below the helper used 0.17 s of CPU time with no PC-wide lag. The changes above have unit tests only. In particular, the names "Stop Voice" / "Cancel voice connection" come from the Skydive binary; the log did not record which name the composer's `Mic` button really had, so whether the lock-out is gone has to be confirmed on hardware. The single-binary change came later still and is covered by automated tests (non-elevated embedded helper child) only; it has not been re-checked on hardware.
+Hardware check (2026-12-27, with the separate helper): lower-button presses started and stopped listening in the real `Skydive.exe`, Volume-Up suppression worked 9 times, and the helper used 0.17 s of CPU time with no PC-wide lag after the performance fix. The start and stop handling changes above have unit test coverage. The log did not capture the composer's `Mic` button name, so the handling of "Stop Voice" and "Cancel voice connection" still needs hardware verification.
 
 ### Fixed
 
