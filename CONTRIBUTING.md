@@ -58,6 +58,11 @@ CI runs the same checks on `windows-latest`; see [.github/workflows/ci.yml](.git
 - Record verification evidence honestly in `docs/COMPATIBILITY.md` (state what was actually tested, on which hardware, and what remains unverified).
 - Add notable changes to [CHANGELOG.md](CHANGELOG.md).
 
+## Preparing a release
+
+- Follow the [Code signing policy](CODE_SIGNING.md). Review changes to dependencies, build scripts and workflows as part of the release.
+- Update [Downloads](DOWNLOAD.md) with the tag, build record, checksum file and actual signing status. Include the [Code signing policy](CODE_SIGNING.md) and [Privacy policy](PRIVACY.md) links in the release notes. Keep the unsigned notice on any release that shipped unsigned.
+
 ## Filing bugs with diagnostics
 
 1. Run the read-only diagnostics:

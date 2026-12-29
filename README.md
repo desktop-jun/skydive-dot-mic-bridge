@@ -2,6 +2,8 @@
 
 [English](README.en.md) · v1.0.0 · Windows 11 x64 · [MIT](LICENSE)
 
+[ダウンロードと削除方法](DOWNLOAD.md) · [Code signing policy](CODE_SIGNING.md) · [プライバシーポリシー](PRIVACY.md)
+
 DJI Mic Mini 2S の **下側ボタン** を 1 回押すと、Windows 版 Skydive の音声入力が始まります。もう一度押すと聞き取りが止まります。Skydive が作業中のときは、同じボタンを 1 回押すとその作業を停止できます。
 
 **標準レシーバーとモバイルレシーバーの両方に対応。** いつものレシーバーを USB で挿すだけで使え、Windows との Bluetooth ペアリングも追加ドライバーも不要です（両レシーバーの実機でボタンの 1 回押し検出を確認済み）。
@@ -9,6 +11,8 @@ DJI Mic Mini 2S の **下側ボタン** を 1 回押すと、Windows 版 Skydive
 [使い方](#使い方) · [対応機器](#対応機器) · [安全性](#安全性とプライバシー) · [動作確認](#動作確認)
 
 ## 使い方
+
+**v1.0.0 は未署名です。** 今後のリリースで SignPath Foundation による署名の利用を希望しています。[コード署名の方針](CODE_SIGNING.md)
 
 Skydive Mic Bridge は、Windows のタスクトレイに常駐する軽量なアプリです。
 

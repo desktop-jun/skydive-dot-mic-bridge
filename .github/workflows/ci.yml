@@ -165,7 +165,8 @@ jobs:
             gh release upload $tag @assetFiles --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
-            $notes = "Release assets for $tag. smb-app.exe runs on its own as a single file (the minimal Skydive-control helper mode is embedded; it is started as smb-app.exe --skydive-helper when you press Connect). smb-diag.exe (read-only diagnostics) and smb-skydive-helper.exe (optional single-shot CLI for development and diagnostics) are extras. Verify downloads against SHA256SUMS.txt. See docs/COMPATIBILITY.md for what is verified on real hardware and what remains unverified."
+            $notes = "Release assets for $tag. smb-app.exe runs on its own as a single file (the minimal Skydive-control helper mode is embedded; it is started as smb-app.exe --skydive-helper when you press Connect). smb-diag.exe (read-only diagnostics) and smb-skydive-helper.exe (optional single-shot CLI for development and diagnostics) are extras. Verify downloads against SHA256SUMS.txt. See [hardware checks](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/docs/COMPATIBILITY.md) for the tested configurations."
+            $notes += "`n`n[Code signing policy](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/CODE_SIGNING.md) · [Privacy policy](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/PRIVACY.md)"
             gh release create $tag @assetFiles --verify-tag --title $tag --notes $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }

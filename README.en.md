@@ -2,6 +2,8 @@
 
 [日本語](README.md) · v1.0.0 · Windows 11 x64 · [MIT](LICENSE)
 
+[Downloads and removal](DOWNLOAD.md) · [Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md)
+
 Press the **lower link button** on a DJI Mic Mini 2S once to start voice input in Skydive for Windows. Press it again to stop listening. If Skydive is working on a task, press the same button once to stop the task.
 
 **Supports both the Standard Receiver and the Mobile Receiver.** Just plug in the receiver you already use via USB — no Bluetooth pairing with Windows and no extra drivers needed (zero-driver single-press detection verified on real hardware for both receivers).
@@ -9,6 +11,8 @@ Press the **lower link button** on a DJI Mic Mini 2S once to start voice input i
 [Getting started](#getting-started) · [Supported receivers](#supported-receivers) · [Safety and privacy](#safety-and-privacy) · [Hardware testing](#hardware-testing)
 
 ## Getting started
+
+**v1.0.0 is unsigned.** The project is seeking code signing through SignPath Foundation for future releases. See the [Code signing policy](CODE_SIGNING.md).
 
 Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (the UI is in Japanese).
 
