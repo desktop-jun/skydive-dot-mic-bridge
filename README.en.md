@@ -31,8 +31,17 @@ Skydive Mic Bridge is a lightweight app that stays in the Windows system tray (t
 
    </details>
 
-2. Connect your receiver to the PC and launch Skydive and `smb-app.exe`.
-3. On first use, click **"Skydive に接続…"** and approve the Windows prompt, then click **"許可を始める…"** and press your mic's lower button once within 60 seconds. From then on, a single press starts voice input, stops listening, or stops the current task, depending on Skydive's state (you can revoke permission anytime with **"許可を取り消す"**).
+2. Connect your receiver to the PC via USB.
+3. Start Skydive Mic Bridge (`smb-app.exe`). **You can set up the bridge without starting Skydive first.**
+4. If you see **"Skydive に接続…"** (Connect to Skydive), click it and approve the Windows prompt.
+5. Click **"許可を始める…"** (Begin authorization), then press the mic's lower button once within 60 seconds. This first press only grants permission. It does not start voice input.
+
+**After setup**
+
+If the Skydive launch shortcut (default `Ctrl+Shift+Space`) works on your PC, you can leave the Skydive window closed. Press the lower button once to bring up Skydive and start voice input. Press it again to stop listening. If Skydive is working on a task, press the same button once to stop the task.
+
+- If the shortcut doesn't bring up Skydive, start Skydive manually.
+- To revoke permission for this receiver, click **"許可を取り消す"** (Revoke permission).
 
 ![Skydive Mic Bridge home screen preview (light mode)](docs/images/home-light.png)
 
