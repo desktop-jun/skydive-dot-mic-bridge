@@ -47,7 +47,7 @@ Rapid double presses and long presses are not supported because the hardware doe
 
 ## Safety and privacy
 
-- **Read-only hardware access** — Access to DJI hardware is strictly read-only. Firmware and device settings are never modified, and the upper button stays untouched for power and recording.
+- **On-device recording and native controls stay untouched** — Access to DJI hardware is strictly read-only. Firmware, device settings, and onboard storage are never touched, so the upper button (power / onboard recording) and PC audio recording continue to work as usual.
 - **Volume and audio untouched** — While Skydive control is active, volume-up from the DJI lower button is suppressed automatically with no configuration required, while regular keyboard volume keys continue to work normally. Windows audio settings and the default microphone are never changed.
 - **Fail-closed operation** — Whenever Skydive's state cannot be verified, no action is sent.
 - **Local and private** — Skydive Mic Bridge makes no network requests and never logs or forwards window titles.
