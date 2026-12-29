@@ -8,19 +8,15 @@ use std::sync::OnceLock;
 pub(crate) enum Language {
     Japanese,
     English,
-    Simplified,
-    Traditional,
 }
 
 impl Language {
     // LANGID: low 10 bits = primary language, high 6 bits = sublanguage.
     fn from_lang_id(id: u16) -> Self {
-        match id {
-            // Taiwanese, Hong Kong, Macao and neutral Hant use traditional characters.
-            0x0404 | 0x0c04 | 0x1404 | 0x7c04 => Self::Traditional,
-            _ if id & 0x03ff == 0x0004 => Self::Simplified,
-            _ if id & 0x03ff == 0x0011 => Self::Japanese,
-            _ => Self::English,
+        if id & 0x03ff == 0x0011 {
+            Self::Japanese
+        } else {
+            Self::English
         }
     }
 
@@ -41,18 +37,6 @@ impl Language {
         match self {
             Self::Japanese => "ja",
             Self::English => "en",
-            Self::Simplified => "zh-Hans",
-            Self::Traditional => "zh-Hant",
-        }
-    }
-
-    // Each row contains the Japanese source followed by English, zh-Hans and zh-Hant.
-    fn column(self) -> usize {
-        match self {
-            Self::Japanese => 0,
-            Self::English => 1,
-            Self::Simplified => 2,
-            Self::Traditional => 3,
         }
     }
 
@@ -61,7 +45,7 @@ impl Language {
             return text;
         }
         match catalog().exact.get(text) {
-            Some(row) => &row[self.column()],
+            Some(english) => english,
             None => text,
         }
     }
@@ -77,15 +61,15 @@ impl Language {
             return text.to_owned();
         }
         let data = catalog();
-        if let Some(row) = data.exact.get(text) {
-            return row[self.column()].clone();
+        if let Some(english) = data.exact.get(text) {
+            return english.clone();
         }
         if depth == 0 || text.is_ascii() {
             return text.to_owned();
         }
         for template in &data.templates {
             if let Some(args) = template.capture(text) {
-                let mut parts = template.row[self.column()].split("{}");
+                let mut parts = template.english.split("{}");
                 let mut out = parts.next().unwrap_or_default().to_owned();
                 for (arg, tail) in args.into_iter().zip(parts) {
                     out.push_str(&self.translate(arg, depth - 1));
@@ -98,10 +82,11 @@ impl Language {
     }
 }
 
-type Row = [String; 4];
+// Japanese source text and its English translation.
+type Row = [String; 2];
 
 struct Template {
-    row: Row,
+    english: String,
     literals: Vec<String>,
 }
 
@@ -125,7 +110,7 @@ impl Template {
 
 #[derive(Default)]
 struct Catalog {
-    exact: HashMap<String, Row>,
+    exact: HashMap<String, String>,
     templates: Vec<Template>,
 }
 
@@ -141,18 +126,20 @@ fn catalog() -> &'static Catalog {
         let mut data = Catalog::default();
         for source in SOURCES {
             let rows: Vec<Row> = serde_json::from_str(source).expect("embedded translations");
-            for row in rows {
-                if row[0].contains("{}") {
-                    let literals = row[0].split("{}").map(str::to_owned).collect();
-                    data.templates.push(Template { row, literals });
+            for [key, english] in rows {
+                if key.contains("{}") {
+                    let literals = key.split("{}").map(str::to_owned).collect();
+                    data.templates.push(Template { english, literals });
                 } else {
-                    data.exact.insert(row[0].clone(), row);
+                    data.exact.insert(key, english);
                 }
             }
         }
         // Prefer a specific phrase over a shorter pattern with the same prefix.
-        data.templates
-            .sort_by_key(|t| std::cmp::Reverse(t.row[0].len()));
+        data.templates.sort_by_key(|t| {
+            let length: usize = t.literals.iter().map(String::len).sum();
+            std::cmp::Reverse(length)
+        });
         data
     })
 }
@@ -167,13 +154,8 @@ mod tests {
             (0x0411, "ja"),
             (0x0409, "en"),
             (0x0809, "en"),
-            (0x0804, "zh-Hans"),
-            (0x1004, "zh-Hans"),
-            (0x0004, "zh-Hans"),
-            (0x0404, "zh-Hant"),
-            (0x0c04, "zh-Hant"),
-            (0x1404, "zh-Hant"),
-            (0x7c04, "zh-Hant"),
+            (0x0804, "en"),
+            (0x0404, "en"),
             (0x040c, "en"),
             (0, "en"),
         ] {

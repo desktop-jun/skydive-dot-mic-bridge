@@ -40,8 +40,6 @@
   --font-mono: "Cascadia Mono", Consolas, "SF Mono", monospace;
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
 }
-:root:lang(zh-Hans) { --font: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
-:root:lang(zh-Hant) { --font: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif; }
 :root[data-state="ready"] { --state: var(--green); }
 :root[data-state="listening"] { --state: var(--blue); }
 :root[data-state="task_running"] { --state: var(--purple); }

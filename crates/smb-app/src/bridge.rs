@@ -1356,8 +1356,6 @@ mod tests {
         for (lang, rx, mic) in [
             (Language::Japanese, "受信機 接続中", "マイク 1"),
             (Language::English, "Receiver connected", "Mic 1"),
-            (Language::Simplified, "接收器已连接", "麦克风 1"),
-            (Language::Traditional, "接收器已連接", "麥克風 1"),
         ] {
             let m = UiModel::for_language(&s, lang);
             assert_eq!(m.rx.text, rx);

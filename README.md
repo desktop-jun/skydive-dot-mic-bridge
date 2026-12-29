@@ -16,6 +16,8 @@ DJI Mic Mini 2S の **下側ボタン** を 1 回押すと、Windows 版 Skydive
 
 Skydive Mic Bridge は、Windows のタスクトレイに常駐する軽量なアプリです。
 
+**表示言語**　v1.1.0 から、起動時に Windows の表示言語が日本語なら日本語、それ以外なら英語で表示します。表示言語を変更した場合は、Windows の案内に従って必要に応じてサインアウトし、アプリを再起動してください。キーボード配列や地域の設定には影響されません。v1.0.0 の画面は日本語のみです。
+
 1. このリポジトリの **[Releases](https://github.com/desktop-jun/skydive-mic-bridge/releases/latest)** から `smb-app.exe` をダウンロードします。実行に必要なのはこの 1 ファイルだけです。
 
    <details>

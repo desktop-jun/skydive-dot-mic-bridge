@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.0] - Unreleased
+
+- Select Japanese or English at startup from the Windows display language. The app defaults to English for other languages.
+- Localize the dashboard, settings, diagnostics, tray menu, alerts and help. Both languages are embedded in the same executable. Microphone names, shortcuts, permissions and device access are unchanged.
+
 ## [1.0.0] - 2026-12-29
 
 First stable release of Skydive Mic Bridge for Windows 11.

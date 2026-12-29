@@ -48,6 +48,12 @@ jobs:
       - name: Check embedded page script syntax
         run: node --check crates/smb-app/assets/app.js
 
+      - name: Check embedded translations
+        run: node --check crates/smb-app/assets/i18n.js
+
+      - name: Test the Japanese and English dashboard with mock IPC
+        run: node crates/smb-app/tests/dashboard.cjs
+
       - name: Clippy (deny warnings)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
