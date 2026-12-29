@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, lint, test, build, self-check (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Check embedded page script syntax
+        run: node --check crates/smb-app/assets/app.js
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: Release build
+        run: cargo build --locked --release --workspace
+
+      - name: Read-only self-check (smb-app)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Join-Path $PWD "target\release\smb-app.exe"
+          if (-not (Test-Path $exe)) { throw "smb-app.exe not found: $exe" }
+          # smb-app.exe is a GUI-subsystem binary: stdout is not visible, so judge by exit code only.
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-check" -Wait -PassThru -WindowStyle Hidden
+          if ($null -eq $p.ExitCode) { throw "smb-app.exe --self-check did not report an exit code" }
+          Write-Host "smb-app.exe --self-check exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) {
+            throw "smb-app.exe --self-check failed with exit code $($p.ExitCode)"
+          }
+
+      - name: Read-only self-check (smb-skydive-helper)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Join-Path $PWD "target\release\smb-skydive-helper.exe"
+          if (-not (Test-Path $exe)) { throw "smb-skydive-helper.exe not found: $exe" }
+          & $exe --self-check
+          $code = $LASTEXITCODE
+          Write-Host "smb-skydive-helper.exe --self-check exit code: $code"
+          if ($code -ne 0) {
+            throw "smb-skydive-helper.exe --self-check failed with exit code $code"
+          }
+
+      - name: Upload binaries (workflow artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: smb-binaries-windows-x64
+          path: |
+            target/release/smb-app.exe
+            target/release/smb-skydive-helper.exe
+            target/release/smb-diag.exe
+          if-no-files-found: error
+
+  release:
+    name: Release assets (tag push)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download verified binaries from the check job
+        uses: actions/download-artifact@v4
+        with:
+          name: smb-binaries-windows-x64
+          path: dist
+
+      - name: Stage license files and generate SHA-256 checksums (LF line endings)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "dist\smb-app.exe")) { throw "smb-app.exe missing from the downloaded artifact" }
+          if (-not (Test-Path "dist\smb-skydive-helper.exe")) { throw "smb-skydive-helper.exe missing from the downloaded artifact" }
+          if (-not (Test-Path "dist\smb-diag.exe")) { throw "smb-diag.exe missing from the downloaded artifact" }
+          Copy-Item "LICENSE" "dist\LICENSE" -Force
+          Copy-Item "THIRD_PARTY_NOTICES.md" "dist\THIRD_PARTY_NOTICES.md" -Force
+          Compress-Archive -Path "licenses" -DestinationPath "dist\licenses.zip" -Force
+          $files = Get-ChildItem "dist" -File | Sort-Object Name
+          $lines = $files | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          # Write LF-only line endings so `sha256sum -c` works on Linux/macOS as well as Windows.
+          $content = ($lines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText((Join-Path $PWD "dist\SHA256SUMS.txt"), $content, [System.Text.Encoding]::ASCII)
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Create or update GitHub release and upload assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = "${{ github.ref_name }}"
+          $assetFiles = Get-ChildItem "dist" -File | Sort-Object Name | ForEach-Object { $_.FullName }
+          foreach ($a in $assetFiles) {
+            if (-not (Test-Path $a)) { throw "Missing release asset: $a" }
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assetFiles --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          } else {
+            $notes = "Release assets for $tag. Verify downloads against SHA256SUMS.txt. See docs/COMPATIBILITY.md for what is verified on real hardware and what remains unverified."
+            gh release create $tag @assetFiles --verify-tag --title $tag --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }
