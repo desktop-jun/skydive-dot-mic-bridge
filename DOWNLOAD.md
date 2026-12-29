@@ -8,7 +8,9 @@ DJI ワイヤレスマイクの下側ボタンで、Windows 版 Skydive の音�
 
 [Download smb-app.exe](https://github.com/desktop-jun/skydive-mic-bridge/releases/download/v1.0.0/smb-app.exe) · [SHA256SUMS.txt](https://github.com/desktop-jun/skydive-mic-bridge/releases/download/v1.0.0/SHA256SUMS.txt) · [Release notes and licenses](https://github.com/desktop-jun/skydive-mic-bridge/releases/tag/v1.0.0)
 
-**Unsigned / 未署名** — The project is seeking code signing through SignPath Foundation for future releases. The v1.0.0 files do not carry a SignPath Foundation signature.
+**v1.0.0 is unsigned.** Before running `smb-app.exe`, compare its SHA-256 hash with the value in `SHA256SUMS.txt` for this release.
+
+**v1.0.0 は未署名です。** 起動前に、`smb-app.exe` の SHA-256 ハッシュを同じリリースの `SHA256SUMS.txt` にある値と照合してください。
 
 [Code signing policy](CODE_SIGNING.md) · [Privacy policy](PRIVACY.md) · [Verified hardware](docs/COMPATIBILITY.md) · [Build record](https://github.com/desktop-jun/skydive-mic-bridge/actions/runs/52456640605)
 

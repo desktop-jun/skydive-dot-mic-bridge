@@ -1,31 +1,17 @@
 # Code signing policy
 
-**Skydive Mic Bridge v1.0.0 is unsigned.** This project is seeking code signing through [SignPath Foundation](https://signpath.org/). The foundation has not signed this release. See [Downloads](DOWNLOAD.md) for the files, checksums and build record.
+**Skydive Mic Bridge v1.0.0 is unsigned.** Before running `smb-app.exe`, follow the [download verification steps](DOWNLOAD.md#before-running) to compare its SHA-256 hash with the entry in `SHA256SUMS.txt` from the same release. If the values differ, do not run the file. A matching hash does not verify the publisher’s identity.
 
-**v1.0.0 は未署名です。** 今後のリリースで SignPath Foundation によるコード署名の利用を希望しています。現行版の照合手順は[ダウンロードページ](DOWNLOAD.md)にあります。
+**v1.0.0 は未署名です。** 起動前に、[ダウンロードページの手順](DOWNLOAD.md#before-running)に沿って、`smb-app.exe` の SHA-256 ハッシュを同じリリースの `SHA256SUMS.txt` にある値と照合してください。一致しない場合は起動しないでください。ハッシュが一致しても、発行元の身元までは確認できません。
 
-## Responsibility
+## Release checks
 
-Skydive Mic Bridge is an independently maintained [MIT-licensed project](LICENSE). One maintainer holds all three roles.
+[desktop-jun](https://github.com/desktop-jun) maintains this [MIT-licensed project](LICENSE) and reviews contributions, including changes to dependencies and build scripts.
 
-| Role | Member | Responsibility |
-| --- | --- | --- |
-| Author / committer | [desktop-jun](https://github.com/desktop-jun) | Maintain the source, dependencies and build workflow. |
-| Reviewer | [desktop-jun](https://github.com/desktop-jun) | Review changes from other contributors before merging, including changes to build scripts. |
-| Signing approver | [desktop-jun](https://github.com/desktop-jun) | Check the release tag, source commit, build results and files, then manually approve each signing request. |
-
-## Rules for signed releases
-
-- Team members must use multi-factor authentication for GitHub and SignPath.
-- Only submit project executables built from this [public repository](https://github.com/desktop-jun/skydive-mic-bridge) on GitHub-hosted runners. Use the artifacts from the [release workflow](.github/workflows/ci.yml). Keep third-party installers and prebuilt tools out of the signing request.
-- Require the product name `Skydive Mic Bridge` and a consistent product version on all binaries in the request. Enforce those restrictions in SignPath before signing.
-- Verify the returned signatures and calculate the published SHA-256 checksums from the final files. Identify which files are signed in the release notes.
-
-If the project is accepted, releases signed through the program will carry this credit:
-
-> Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org/)
-
-The certificate would identify SignPath Foundation as the publisher. The foundation may revoke it under its [Code of Conduct](https://signpath.org/terms).
+- Use multi-factor authentication for GitHub.
+- Check the release tag, source commit and results of the [release workflow](.github/workflows/ci.yml) before publishing.
+- Generate `SHA256SUMS.txt` from the final release files and publish it with those files.
+- State the signing status of each release in its release notes and on the [downloads page](DOWNLOAD.md).
 
 ## Privacy policy
 
