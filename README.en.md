@@ -37,6 +37,9 @@ Skydive Mic Bridge runs in the Windows system tray.
 3. Start Skydive Mic Bridge (`smb-app.exe`). **You can set up the bridge without starting Skydive first.**
 4. If you see **Connect to Skydive…** (Skydive に接続…), click it and approve the Windows prompt.
 5. Click **Begin authorization…** (許可を始める…), then press the mic's lower button once within 60 seconds. This first press only grants permission. It does not start voice input.
+6. **Select the DJI receiver as your microphone input.** The app never changes your default Windows microphone automatically. To use your DJI mic for voice input, set the receiver (for example, `Wireless Mic Rx`) as the input device in one of these ways:
+   - **For all of Windows:** In **Settings › System › Sound**, select the receiver under **Input**. It becomes your default microphone.
+   - **For Skydive only (your usual default microphone stays the same):** Start Skydive, open **Settings › System › Sound › Volume mixer**, and set Skydive's **Input device** to the receiver. If Skydive isn't listed, start voice input once and check again.
 
 **After setup**
 
@@ -65,7 +68,7 @@ Rapid double presses and long presses are not supported because the hardware doe
 ## Safety and privacy
 
 - **On-device recording and native controls stay untouched** — Access to DJI hardware is strictly read-only. Firmware, device settings, and onboard storage are never touched, so the upper button (power / onboard recording) and PC audio recording continue to work as usual.
-- **Volume and audio untouched** — While Skydive control is active, volume-up from the DJI lower button is suppressed automatically with no configuration required, while regular keyboard volume keys continue to work normally. Windows audio settings and the default microphone are never changed.
+- **Volume and audio untouched** — While Skydive control is active, volume-up from the DJI lower button is suppressed automatically with no configuration required, while regular keyboard volume keys continue to work normally. Windows audio settings and the default microphone are never changed automatically. You choose the microphone input yourself in step 6 of [Getting started](#getting-started).
 - **Fail-closed operation** — Whenever Skydive's state cannot be verified, no action is sent.
 - **Local and private** — Skydive Mic Bridge makes no network requests and never logs or forwards window titles.
 
