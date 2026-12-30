@@ -249,6 +249,60 @@ unsafe fn default_capture_id(enumerator: &IMMDeviceEnumerator, role: ERole) -> O
     device_id(&device)
 }
 
+fn has_dji_audio_marker(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    value.contains("vid_2ca3") || value.contains("wireless mic rx") || value.contains("dji")
+}
+
+/// Whether Windows exposes an active DJI capture endpoint. Only endpoint metadata is read.
+/// Returns `None` if the inventory could not be read and no DJI endpoint was found.
+pub fn dji_capture_present() -> Option<bool> {
+    // SAFETY: all COM interfaces are local to this thread and are dropped before uninitializing.
+    unsafe {
+        let did_init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let present = (|| {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let collection = enumerator
+                .EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                .ok()?;
+            let mut complete = true;
+            for index in 0..collection.GetCount().ok()? {
+                let Ok(device) = collection.Item(index) else {
+                    complete = false;
+                    continue;
+                };
+                if device_id(&device)
+                    .as_deref()
+                    .is_some_and(has_dji_audio_marker)
+                {
+                    return Some(true);
+                }
+                let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
+                    complete = false;
+                    continue;
+                };
+                if [
+                    &PKEY_Device_FriendlyName,
+                    &PKEY_Device_DeviceDesc,
+                    &PKEY_DeviceInterface_FriendlyName,
+                ]
+                .into_iter()
+                .filter_map(|key| property_string(&store, key))
+                .any(|name| has_dji_audio_marker(&name))
+                {
+                    return Some(true);
+                }
+            }
+            complete.then_some(false)
+        })();
+        if did_init {
+            CoUninitialize();
+        }
+        present
+    }
+}
+
 /// Enumerate capture endpoints and their formats. Strictly read-only.
 pub fn probe_audio() -> Result<AudioProbe, String> {
     unsafe {
@@ -308,11 +362,8 @@ pub fn probe_audio() -> Result<AudioProbe, String> {
                     device_desc.as_deref().unwrap_or(""),
                     interface_name.as_deref().unwrap_or(""),
                     id
-                )
-                .to_ascii_lowercase();
-                let is_dji = haystack.contains("vid_2ca3")
-                    || haystack.contains("wireless mic rx")
-                    || haystack.contains("dji");
+                );
+                let is_dji = has_dji_audio_marker(&haystack);
 
                 let is_default_console = defaults.console.as_deref() == Some(id.as_str());
                 let is_default_multimedia = defaults.multimedia.as_deref() == Some(id.as_str());

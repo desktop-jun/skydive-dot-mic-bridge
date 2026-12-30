@@ -1,6 +1,6 @@
 //! 設定ファイルの安全な保存・読み込み.
 //!
-//! 保存先は `%LOCALAPPDATA%\SkydiveMicBridge\config.json`。保存は同一ディレクトリ
+//! 保存先は `%LOCALAPPDATA%\SkydiveDotMicBridge\config.json`。保存は同一ディレクトリ
 //! 内の一時ファイルに書き出して `sync_all` したあと、Windows では
 //! `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` で置き換える
 //! （短いリトライ付き）。読み込みに失敗した場合は安全な既定値へフォールバックし、
@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use smb_core::config::AppConfig;
+use smb_core::{tr, trf};
 
 /// アプリのデータディレクトリ名（`%LOCALAPPDATA%` 配下）。
-pub const APP_DIR_NAME: &str = "SkydiveMicBridge";
+pub const APP_DIR_NAME: &str = "SkydiveDotMicBridge";
 /// 設定ファイル名。
 pub const CONFIG_FILE_NAME: &str = "config.json";
 /// 診断レポートの出力先ディレクトリ名。
@@ -30,7 +31,7 @@ const REPLACE_RETRY_DELAY_MS: u64 = 25;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// 標準のアプリデータディレクトリ（`%LOCALAPPDATA%\SkydiveMicBridge`）。
+/// 標準のアプリデータディレクトリ（`%LOCALAPPDATA%\SkydiveDotMicBridge`）。
 pub fn default_app_dir() -> PathBuf {
     match std::env::var_os("LOCALAPPDATA") {
         Some(base) if !base.is_empty() => PathBuf::from(base).join(APP_DIR_NAME),
@@ -67,12 +68,14 @@ impl LoadStatus {
     pub fn notice(&self, path: &Path) -> Option<String> {
         match self {
             Self::Loaded => None,
-            Self::Missing => Some(format!(
+            Self::Missing => Some(trf!(
                 "設定ファイルがまだありません（安全な既定値で初期化: 自動起動 OFF・起動ショートカット Ctrl+Shift+Space）: {}",
+                "No settings file yet (starting with safe defaults: Start with Windows off, launch shortcut Ctrl+Shift+Space): {}",
                 path.display()
             )),
-            Self::Recovered { reason } => Some(format!(
+            Self::Recovered { reason } => Some(trf!(
                 "設定ファイルを読み込めませんでした。安全な既定値にフォールバックしました（{reason}）: {}",
+                "Couldn't load the settings file. Using safe defaults instead ({reason}): {}",
                 path.display()
             )),
         }
@@ -107,7 +110,10 @@ pub fn load_config(path: &Path) -> LoadResult {
             return LoadResult {
                 config: AppConfig::default(),
                 status: LoadStatus::Recovered {
-                    reason: format!("メタデータ取得失敗: {err}"),
+                    reason: trf!(
+                        "メタデータ取得失敗: {err}",
+                        "couldn't read the file info: {err}"
+                    ),
                 },
             };
         }
@@ -116,8 +122,9 @@ pub fn load_config(path: &Path) -> LoadResult {
         return LoadResult {
             config: AppConfig::default(),
             status: LoadStatus::Recovered {
-                reason: format!(
+                reason: trf!(
                     "ファイルサイズが上限を超えています ({} > {MAX_CONFIG_BYTES} bytes)",
+                    "the file is over the size limit ({} > {MAX_CONFIG_BYTES} bytes)",
                     metadata.len()
                 ),
             },
@@ -129,7 +136,7 @@ pub fn load_config(path: &Path) -> LoadResult {
             return LoadResult {
                 config: AppConfig::default(),
                 status: LoadStatus::Recovered {
-                    reason: format!("読み込み失敗: {err}"),
+                    reason: trf!("読み込み失敗: {err}", "couldn't read the file: {err}"),
                 },
             };
         }
@@ -138,7 +145,7 @@ pub fn load_config(path: &Path) -> LoadResult {
         return LoadResult {
             config: AppConfig::default(),
             status: LoadStatus::Recovered {
-                reason: "ファイルが空です".to_string(),
+                reason: tr!("ファイルが空です", "the file is empty").to_string(),
             },
         };
     }
@@ -153,7 +160,7 @@ pub fn load_config(path: &Path) -> LoadResult {
         Err(err) => LoadResult {
             config: AppConfig::default(),
             status: LoadStatus::Recovered {
-                reason: format!("JSON 解析失敗: {err}"),
+                reason: trf!("JSON 解析失敗: {err}", "couldn't parse the JSON: {err}"),
             },
         },
     }
@@ -163,10 +170,18 @@ pub fn load_config(path: &Path) -> LoadResult {
 pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), String> {
     let mut normalized = config.clone();
     normalized.normalize();
-    let json = normalized
-        .to_json_string()
-        .map_err(|err| format!("設定のシリアライズに失敗: {err}"))?;
-    atomic_write(path, json.as_bytes()).map_err(|err| format!("設定の保存に失敗: {err}"))
+    let json = normalized.to_json_string().map_err(|err| {
+        trf!(
+            "設定のシリアライズに失敗: {err}",
+            "Couldn't serialize the settings: {err}"
+        )
+    })?;
+    atomic_write(path, json.as_bytes()).map_err(|err| {
+        trf!(
+            "設定の保存に失敗: {err}",
+            "Couldn't save the settings: {err}"
+        )
+    })
 }
 
 /// バイト列を一時ファイル経由で原子的に書き込む。
@@ -221,7 +236,9 @@ fn replace_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| std::io::Error::other("置き換えに失敗しました")))
+    Err(last_error.unwrap_or_else(|| {
+        std::io::Error::other(tr!("置き換えに失敗しました", "Couldn't replace the file"))
+    }))
 }
 
 #[cfg(windows)]

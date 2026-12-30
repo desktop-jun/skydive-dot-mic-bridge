@@ -496,7 +496,7 @@ pub fn render_hid(infos: &[HidCollectionInfo]) -> String {
             } else {
                 "DJI compatible receiver (HID 0x00E9, hardware operation unverified)"
             };
-            let _ = writeln!(out, "      Skydive Mic Bridge: {support}");
+            let _ = writeln!(out, "      Skydive + Dot Mic Bridge: {support}");
         }
         let _ = writeln!(
             out,

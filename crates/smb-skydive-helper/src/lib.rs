@@ -1,7 +1,7 @@
-//! Single-shot, on-demand helper for Skydive Mic Bridge (E2 Step 1b).
+//! Single-shot, on-demand helper for Skydive + Dot Mic Bridge (E2 Step 1b).
 //!
 //! `smb-skydive-helper` provides three one-shot commands for an elevated
-//! PowerShell while `smb-app.exe` runs non-elevated:
+//! PowerShell while `skydive-dot-mic-bridge.exe` runs non-elevated:
 //!
 //! - `snapshot` - read-only: integrity levels, UIPI barrier, WASAPI capture
 //!   state, the [`evaluate_snapshot`](smb_skydive::evaluate_snapshot)
@@ -12,7 +12,7 @@
 //!   (or to stop a running task with `--expect any`), then confirm the
 //!   resulting state.
 //!
-//! The helper never launches `smb-app.exe`, never sends shortcut keys, never
+//! The helper never launches `skydive-dot-mic-bridge.exe`, never sends shortcut keys, never
 //! writes files and never changes Windows settings. Task title text is
 //! dropped inside `smb-skydive` before this crate sees it, so neither JSON
 //! nor human output can contain it.

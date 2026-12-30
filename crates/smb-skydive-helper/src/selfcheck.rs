@@ -162,14 +162,14 @@ fn cli_checks(results: &mut Vec<CheckResult>) {
             &[
                 "serve-pipe",
                 "--pipe",
-                r"\\.\pipe\smb-skydive-helper-0123456789abcdef",
+                r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-0123456789abcdef",
                 "--parent-pid",
                 "4242",
                 "--token",
                 "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1",
             ],
             Command::ServePipe {
-                pipe: r"\\.\pipe\smb-skydive-helper-0123456789abcdef".to_string(),
+                pipe: r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-0123456789abcdef".to_string(),
                 parent_pid: 4242,
                 token: "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1"
                     .to_string(),
@@ -231,7 +231,7 @@ fn cli_checks(results: &mut Vec<CheckResult>) {
             &[
                 "serve-pipe",
                 "--pipe",
-                r"\\.\pipe\smb-skydive-helper-0123456789abcdef",
+                r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-0123456789abcdef",
                 "--parent-pid",
                 "1",
             ],

@@ -22,13 +22,20 @@
 //! the keystroke passes through untouched.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Default suppression window in milliseconds. Windows delivers HID COL01
 /// reads and the `WH_KEYBOARD_LL` `VK_VOLUME_UP` within a few milliseconds of
 /// each other; 120 ms absorbs that jitter with margin.
 pub const DEFAULT_VOLUME_SUPPRESSION_WINDOW_MS: u64 = 120;
+
+/// Maximum time in milliseconds that the `WH_KEYBOARD_LL` hook waits for the
+/// HID COL01 reader to arm the gate when `VK_VOLUME_UP` arrives slightly
+/// before the user-mode HID read completes. Well below Windows' default
+/// 300 ms `LowLevelHooksTimeout` and imperceptible for ordinary keyboard
+/// volume-up keys.
+pub const DEFAULT_LL_WAIT_FOR_HID_MS: u64 = 35;
 
 /// If an unarmed `VK_VOLUME_UP` was seen at most this many milliseconds
 /// before the HID COL01 press armed the gate, it is recorded as "LL first"
@@ -53,7 +60,8 @@ pub struct VolumeSuppressionStats {
     pub last_ll_before_hid_gap_ms: u64,
 }
 
-/// Lock-free single-pulse suppression gate.
+/// Lock-free single-pulse suppression gate with a bounded wakeup for the
+/// `LL-before-HID` race on `VK_VOLUME_UP`.
 #[derive(Debug)]
 pub struct VolumeSuppressionGate {
     suppress_enabled: AtomicBool,
@@ -68,6 +76,10 @@ pub struct VolumeSuppressionGate {
     last_unarmed_volume_up_ms: AtomicU64,
     ll_before_hid_count: AtomicU64,
     last_ll_before_hid_gap_ms: AtomicU64,
+    /// Number of `WH_KEYBOARD_LL` callbacks currently waiting for a HID arm.
+    waiters: AtomicU64,
+    /// Generation counter + condvar woken on every [`arm`] or policy disable.
+    arm_signal: (Mutex<u64>, Condvar),
 }
 
 impl Default for VolumeSuppressionGate {
@@ -99,6 +111,8 @@ impl VolumeSuppressionGate {
             last_unarmed_volume_up_ms: AtomicU64::new(0),
             ll_before_hid_count: AtomicU64::new(0),
             last_ll_before_hid_gap_ms: AtomicU64::new(0),
+            waiters: AtomicU64::new(0),
+            arm_signal: (Mutex::new(0), Condvar::new()),
         }
     }
 
@@ -123,6 +137,15 @@ impl VolumeSuppressionGate {
             .store(skydive_effective, Ordering::Release);
         if !(suppress_enabled && master_enabled && skydive_effective) {
             self.armed_until_ms.store(0, Ordering::Release);
+            self.notify_waiters();
+        }
+    }
+
+    fn notify_waiters(&self) {
+        let (lock, cv) = &self.arm_signal;
+        if let Ok(mut generation) = lock.lock() {
+            *generation = generation.wrapping_add(1);
+            cv.notify_all();
         }
     }
 
@@ -148,20 +171,25 @@ impl VolumeSuppressionGate {
             return false;
         }
         // Did a `VK_VOLUME_UP` reach the LL hook just before this HID press?
-        // The observation is consumed so it affects at most this one press.
-        let last_unarmed = self.last_unarmed_volume_up_ms.swap(0, Ordering::AcqRel);
-        if last_unarmed != 0 && now_ms >= last_unarmed {
-            let gap = now_ms - last_unarmed;
-            if gap <= LL_BEFORE_HID_PROXIMITY_MS {
-                self.last_ll_before_hid_gap_ms.store(gap, Ordering::Release);
-                self.ll_before_hid_count.fetch_add(1, Ordering::Relaxed);
-                self.disarm();
-                return false;
+        // When an LL hook callback is actively waiting for this press
+        // (`waiters > 0`), never drop the pulse as "already passed": arm it
+        // and wake the waiting callback immediately.
+        if self.waiters.load(Ordering::Acquire) == 0 {
+            let last_unarmed = self.last_unarmed_volume_up_ms.swap(0, Ordering::AcqRel);
+            if last_unarmed != 0 && now_ms >= last_unarmed {
+                let gap = now_ms - last_unarmed;
+                if gap <= LL_BEFORE_HID_PROXIMITY_MS {
+                    self.last_ll_before_hid_gap_ms.store(gap, Ordering::Release);
+                    self.ll_before_hid_count.fetch_add(1, Ordering::Relaxed);
+                    self.disarm();
+                    return false;
+                }
             }
         }
         let deadline = now_ms.saturating_add(self.window_ms);
         self.armed_until_ms.store(deadline, Ordering::Release);
         self.armed_count.fetch_add(1, Ordering::Relaxed);
+        self.notify_waiters();
         true
     }
 
@@ -170,11 +198,9 @@ impl VolumeSuppressionGate {
         self.armed_until_ms.store(0, Ordering::Release);
     }
 
-    /// Decide whether a `VK_VOLUME_UP` keystroke at `now_ms` should be
-    /// suppressed. Returns `true` at most once per armed pulse and consumes it
-    /// atomically; every other case (policy inactive, unarmed, window expired,
-    /// already consumed, second keystroke) returns `false` (pass through).
-    pub fn should_suppress_volume_up(&self, now_ms: u64) -> bool {
+    /// Attempt to consume an already-armed, non-expired pulse without waiting
+    /// or recording an unarmed observation.
+    fn try_consume_armed(&self, now_ms: u64) -> bool {
         if !self.suppress_enabled.load(Ordering::Acquire)
             || !self.master_enabled.load(Ordering::Acquire)
         {
@@ -192,14 +218,8 @@ impl VolumeSuppressionGate {
                     Ordering::Acquire,
                 );
             }
-            if self.skydive_effective.load(Ordering::Acquire) {
-                self.last_unarmed_volume_up_ms
-                    .store(now_ms, Ordering::Release);
-                self.unarmed_volume_up_count.fetch_add(1, Ordering::Relaxed);
-            }
             return false;
         }
-        // Single-shot consumption: only one caller can win the CAS.
         if self
             .armed_until_ms
             .compare_exchange(until, 0, Ordering::AcqRel, Ordering::Acquire)
@@ -210,6 +230,97 @@ impl VolumeSuppressionGate {
         } else {
             false
         }
+    }
+
+    /// Decide whether a `VK_VOLUME_UP` keystroke at `now_ms` should be
+    /// suppressed without waiting. Returns `true` at most once per armed pulse
+    /// and consumes it atomically; every other case (policy inactive, unarmed,
+    /// window expired, already consumed, second keystroke) returns `false`
+    /// (pass through).
+    pub fn should_suppress_volume_up(&self, now_ms: u64) -> bool {
+        if self.try_consume_armed(now_ms) {
+            return true;
+        }
+        if self.eligible() {
+            self.last_unarmed_volume_up_ms
+                .store(now_ms, Ordering::Release);
+            self.unarmed_volume_up_count.fetch_add(1, Ordering::Relaxed);
+        }
+        false
+    }
+
+    /// Decide whether a `VK_VOLUME_UP` keystroke should be suppressed, waiting
+    /// up to `max_wait` for the HID COL01 reader to arm the gate if the
+    /// low-level keyboard hook arrived slightly before the HID read completed.
+    ///
+    /// - Fast path (HID arrived first): lock-free, returns `true` immediately.
+    /// - Race rescue (LL arrived first): waits up to `max_wait` while
+    ///   [`eligible`] remains `true`, waking immediately when [`arm`] runs.
+    /// - Ordinary keyboard `VK_VOLUME_UP`: times out after `max_wait` and
+    ///   returns `false` (passes through).
+    pub fn should_suppress_volume_up_waiting(&self, max_wait: Duration) -> bool {
+        if self.try_consume_armed(monotonic_now_ms()) {
+            return true;
+        }
+        if !self.eligible() {
+            return false;
+        }
+        if max_wait.is_zero() {
+            return self.should_suppress_volume_up(monotonic_now_ms());
+        }
+
+        struct WaiterGuard<'a>(&'a AtomicU64);
+        impl Drop for WaiterGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        let _guard = WaiterGuard(&self.waiters);
+
+        let deadline = Instant::now() + max_wait;
+        let (lock, cv) = &self.arm_signal;
+        if let Ok(mut generation) = lock.lock() {
+            loop {
+                if self.try_consume_armed(monotonic_now_ms()) {
+                    return true;
+                }
+                if !self.eligible() {
+                    return false;
+                }
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                let expected = *generation;
+                match cv.wait_timeout(generation, remaining) {
+                    Ok((next, timeout)) => {
+                        generation = next;
+                        if self.try_consume_armed(monotonic_now_ms()) {
+                            return true;
+                        }
+                        if timeout.timed_out() && *generation == expected {
+                            break;
+                        }
+                    }
+                    Err(poisoned) => {
+                        let _ = poisoned.into_inner();
+                        break;
+                    }
+                }
+            }
+        }
+        if self.try_consume_armed(monotonic_now_ms()) {
+            return true;
+        }
+        if self.eligible() {
+            self.last_unarmed_volume_up_ms
+                .store(monotonic_now_ms(), Ordering::Release);
+            self.unarmed_volume_up_count.fetch_add(1, Ordering::Relaxed);
+        }
+        false
     }
 
     /// Read the current diagnostics counters.
@@ -379,5 +490,51 @@ mod tests {
         let first = monotonic_now_ms();
         let second = monotonic_now_ms();
         assert!(second >= first);
+    }
+
+    #[test]
+    fn waiting_suppresses_when_hid_arms_shortly_after_ll() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let gate = Arc::new(active_gate());
+        let armer = Arc::clone(&gate);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(8));
+            assert!(armer.arm(monotonic_now_ms()));
+        });
+        assert!(gate.should_suppress_volume_up_waiting(Duration::from_millis(100)));
+        handle.join().unwrap();
+        let stats = gate.stats();
+        assert_eq!(stats.armed, 1);
+        assert_eq!(stats.suppressed, 1);
+        assert_eq!(stats.ll_before_hid, 0);
+    }
+
+    #[test]
+    fn waiting_passes_through_keyboard_volume_up_when_no_hid_arm_arrives() {
+        let gate = active_gate();
+        assert!(!gate.should_suppress_volume_up_waiting(Duration::from_millis(15)));
+        let stats = gate.stats();
+        assert_eq!(stats.suppressed, 0);
+        assert_eq!(stats.unarmed_volume_ups, 1);
+    }
+
+    #[test]
+    fn waiting_exits_early_when_policy_becomes_inactive() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let gate = Arc::new(active_gate());
+        let disabler = Arc::clone(&gate);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(8));
+            disabler.set_policy(true, false, true);
+        });
+        let started = Instant::now();
+        assert!(!gate.should_suppress_volume_up_waiting(Duration::from_millis(500)));
+        handle.join().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(250));
+        assert_eq!(gate.stats().suppressed, 0);
     }
 }

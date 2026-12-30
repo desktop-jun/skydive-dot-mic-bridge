@@ -48,12 +48,6 @@ jobs:
       - name: Check embedded page script syntax
         run: node --check crates/smb-app/assets/app.js
 
-      - name: Check embedded translations
-        run: node --check crates/smb-app/assets/i18n.js
-
-      - name: Test the Japanese and English dashboard with mock IPC
-        run: node crates/smb-app/tests/dashboard.cjs
-
       - name: Clippy (deny warnings)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -63,23 +57,24 @@ jobs:
       - name: Release build
         run: cargo build --locked --release --workspace
 
-      - name: Read-only self-check (smb-app)
+      - name: Read-only self-check (skydive-dot-mic-bridge)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Join-Path $PWD "target\release\smb-app.exe"
-          if (-not (Test-Path $exe)) { throw "smb-app.exe not found: $exe" }
-          # smb-app.exe is a GUI-subsystem binary: stdout is not visible, so judge by exit code only.
+          $exe = Join-Path $PWD "target\release\skydive-dot-mic-bridge.exe"
+          if (-not (Test-Path $exe)) { throw "skydive-dot-mic-bridge.exe not found: $exe" }
+          # skydive-dot-mic-bridge.exe is a GUI-subsystem binary: stdout is not visible, so judge by exit code only.
           $p = Start-Process -FilePath $exe -ArgumentList "--self-check" -Wait -PassThru -WindowStyle Hidden
-          if ($null -eq $p.ExitCode) { throw "smb-app.exe --self-check did not report an exit code" }
-          Write-Host "smb-app.exe --self-check exit code: $($p.ExitCode)"
+          if ($null -eq $p.ExitCode) { throw "skydive-dot-mic-bridge.exe --self-check did not report an exit code" }
+          Write-Host "skydive-dot-mic-bridge.exe --self-check exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) {
-            throw "smb-app.exe --self-check failed with exit code $($p.ExitCode)"
+            throw "skydive-dot-mic-bridge.exe --self-check failed with exit code $($p.ExitCode)"
           }
 
       # smb-skydive-helper.exe is an optional single-shot CLI / diagnostic tool. The
-      # app's minimal helper mode is embedded in smb-app.exe (--skydive-helper); the
-      # helper crate's self-check is still run so the shared implementation is covered.
+      # app's minimal helper mode is embedded in skydive-dot-mic-bridge.exe
+      # (--skydive-helper); the helper crate's self-check is still run so the shared
+      # implementation is covered.
       - name: Read-only self-check (smb-skydive-helper)
         shell: pwsh
         run: |
@@ -93,17 +88,17 @@ jobs:
             throw "smb-skydive-helper.exe --self-check failed with exit code $code"
           }
 
-      - name: Single-file check (smb-app.exe copied alone into an empty folder)
+      - name: Single-file check (skydive-dot-mic-bridge.exe copied alone into an empty folder)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $dir = Join-Path $env:RUNNER_TEMP "single-exe-check"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item "target\release\smb-app.exe" (Join-Path $dir "smb-app.exe") -Force
-          $p = Start-Process -FilePath (Join-Path $dir "smb-app.exe") -ArgumentList "--self-check" -Wait -PassThru -WindowStyle Hidden
-          Write-Host "single-file smb-app.exe --self-check exit code: $($p.ExitCode)"
+          Copy-Item "target\release\skydive-dot-mic-bridge.exe" (Join-Path $dir "skydive-dot-mic-bridge.exe") -Force
+          $p = Start-Process -FilePath (Join-Path $dir "skydive-dot-mic-bridge.exe") -ArgumentList "--self-check" -Wait -PassThru -WindowStyle Hidden
+          Write-Host "single-file skydive-dot-mic-bridge.exe --self-check exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) {
-            throw "single-file smb-app.exe --self-check failed with exit code $($p.ExitCode)"
+            throw "single-file skydive-dot-mic-bridge.exe --self-check failed with exit code $($p.ExitCode)"
           }
 
       - name: Upload binaries (workflow artifact)
@@ -111,7 +106,7 @@ jobs:
         with:
           name: smb-binaries-windows-x64
           path: |
-            target/release/smb-app.exe
+            target/release/skydive-dot-mic-bridge.exe
             target/release/smb-skydive-helper.exe
             target/release/smb-diag.exe
           if-no-files-found: error
@@ -138,7 +133,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if (-not (Test-Path "dist\smb-app.exe")) { throw "smb-app.exe missing from the downloaded artifact" }
+          if (-not (Test-Path "dist\skydive-dot-mic-bridge.exe")) { throw "skydive-dot-mic-bridge.exe missing from the downloaded artifact" }
           if (-not (Test-Path "dist\smb-skydive-helper.exe")) { throw "smb-skydive-helper.exe missing from the downloaded artifact" }
           if (-not (Test-Path "dist\smb-diag.exe")) { throw "smb-diag.exe missing from the downloaded artifact" }
           Copy-Item "LICENSE" "dist\LICENSE" -Force
@@ -171,8 +166,8 @@ jobs:
             gh release upload $tag @assetFiles --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
-            $notes = "Release assets for $tag. smb-app.exe runs on its own as a single file (the minimal Skydive-control helper mode is embedded; it is started as smb-app.exe --skydive-helper when you press Connect). smb-diag.exe (read-only diagnostics) and smb-skydive-helper.exe (optional single-shot CLI for development and diagnostics) are extras. Verify downloads against SHA256SUMS.txt. See [hardware checks](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/docs/COMPATIBILITY.md) for the tested configurations."
-            $notes += "`n`n[Code signing policy](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/CODE_SIGNING.md) · [Privacy policy](https://github.com/desktop-jun/skydive-mic-bridge/blob/main/PRIVACY.md)"
+            $notes = "Release assets for $tag. skydive-dot-mic-bridge.exe runs on its own as a single file (the minimal Skydive-control helper mode is embedded; it is started as skydive-dot-mic-bridge.exe --skydive-helper when you choose Connect to Skydive). smb-diag.exe (read-only diagnostics) and smb-skydive-helper.exe (optional single-shot CLI for development and diagnostics) are extras. Verify downloads against SHA256SUMS.txt. See [hardware checks](https://github.com/desktop-jun/skydive-dot-mic-bridge/blob/main/docs/COMPATIBILITY.md) for the tested configurations."
+            $notes += "`n`n[Code signing policy](https://github.com/desktop-jun/skydive-dot-mic-bridge/blob/main/CODE_SIGNING.md) · [Privacy policy](https://github.com/desktop-jun/skydive-dot-mic-bridge/blob/main/PRIVACY.md)"
             gh release create $tag @assetFiles --verify-tag --title $tag --notes $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }

@@ -12,10 +12,12 @@ use smb_core::config::AppConfig;
 use smb_core::identity::{TxAttribution, TxId, TxObservation, TxSlot};
 use smb_core::mode::{AudioRoutingStatus, TxMode};
 use smb_core::status::{
-    derive_bridge_status, BridgeStatus, PressFeedback, PressReadiness, StatusFacts,
+    derive_bridge_status, BridgeStatus, BridgeVisualState, PressFeedback, PressReadiness,
+    StatusFacts,
 };
 use smb_core::target::{GuardTrigger, SkydiveState, TargetResult};
 use smb_core::telemetry::TxTelemetry;
+use smb_core::{tr, trf};
 use smb_dji::duml::ReceiverModel;
 use smb_skydive::helper_backend::HelperStatus;
 use smb_skydive::shortcut::ShortcutSpec;
@@ -25,11 +27,27 @@ use smb_skydive::uia::StateReport;
 pub const LOG_RING_CAPACITY: usize = 200;
 
 /// 音声経路バナーに必ず添える注記。音声経路（テレメトリ）と操作モードの分離。
-pub const AUDIO_PATH_NOTE: &str = "音声経路は受信機（RX）が実際に出力している内容です。操作モードとは別に扱います（PC 側の操作モード = 各 TX の「通常」/「Skydive」）。";
+pub const AUDIO_PATH_NOTE: &str = "受信機の出力内容です。操作モードとは別に扱います。";
+
+/// [`AUDIO_PATH_NOTE`] を表示言語で返す。
+pub fn audio_path_note() -> &'static str {
+    tr!(
+        AUDIO_PATH_NOTE,
+        "This reflects the receiver's output, not the lower-button setting."
+    )
+}
 
 /// ドライバーを変更しないことの明示文。
 pub const NO_DRIVER_CHANGE_NOTE: &str =
     "このアプリは Windows ドライバー・DJI 機器設定・Windows オーディオ設定を変更しません。";
+
+/// [`NO_DRIVER_CHANGE_NOTE`] を表示言語で返す。
+pub fn no_driver_change_note() -> &'static str {
+    tr!(
+        NO_DRIVER_CHANGE_NOTE,
+        "This app doesn't change Windows drivers, DJI device settings or Windows audio settings."
+    )
+}
 
 // ---------------------------------------------------------------------------
 // ログ
@@ -46,10 +64,10 @@ pub enum LogLevel {
 
 impl LogLevel {
     /// 表示用の短いタグ。
-    pub const fn tag(self) -> &'static str {
+    pub fn tag(self) -> &'static str {
         match self {
-            Self::Info => "情報",
-            Self::Warning => "警告",
+            Self::Info => tr!("情報", "Info"),
+            Self::Warning => tr!("警告", "Warning"),
         }
     }
 }
@@ -181,10 +199,13 @@ pub enum DiagnosticMode {
 
 impl DiagnosticMode {
     /// 表示ラベル。
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Normal => "通常表示",
-            Self::Diagnostics => "動作確認・診断（読み取り専用）",
+            Self::Normal => tr!("通常表示", "Standard view"),
+            Self::Diagnostics => tr!(
+                "動作確認・診断（読み取り専用）",
+                "Checks and diagnostics (read-only)"
+            ),
         }
     }
 }
@@ -218,12 +239,21 @@ impl RxKind {
     }
 
     /// 表示ラベル。
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Standard => "標準RX (Mic Mini 2S、2CA3:4015、実機確認済み)",
-            Self::Mobile => "モバイルRX (Mic Mini 2S、2CA3:4011、実機確認済み)",
-            Self::CompatibleDji => "DJI 互換レシーバー (HID、実機未検証)",
-            Self::Unknown => "RX種別: 未確認",
+            Self::Standard => tr!(
+                "標準RX (Mic Mini 2S、2CA3:4015、実機確認済み)",
+                "Standard receiver (Mic Mini 2S, 2CA3:4015, verified on hardware)"
+            ),
+            Self::Mobile => tr!(
+                "モバイルRX (Mic Mini 2S、2CA3:4011、実機確認済み)",
+                "Mobile receiver (Mic Mini 2S, 2CA3:4011, verified on hardware)"
+            ),
+            Self::CompatibleDji => tr!(
+                "DJI 互換レシーバー (HID、実機未検証)",
+                "DJI-compatible receiver (HID, not tested on hardware)"
+            ),
+            Self::Unknown => tr!("RX種別: 未確認", "Receiver type: unverified"),
         }
     }
 }
@@ -252,8 +282,9 @@ pub struct ReceiverView {
 impl ReceiverView {
     /// 1 行の要約。
     pub fn summary_line(&self) -> String {
-        format!(
+        trf!(
             "RX: {} / 機種: {} / {} / {}",
+            "Receiver: {} / Model: {} / {} / {}",
             self.kind.label(),
             self.model_label,
             self.connection_text,
@@ -288,32 +319,61 @@ impl AudioPathBanner {
     /// バナーの見出し。未確認のときは「分離未確認」と明示する。
     pub fn headline(&self) -> &'static str {
         if !self.observed {
-            return "音声経路: 分離未確認（RX の音声経路情報を受信していません）";
+            return tr!(
+                "音声経路: 分離未確認（RX の音声経路情報を受信していません）",
+                "Audio path: separation unverified (no audio path information received from the receiver)"
+            );
         }
         match self.status {
-            AudioRoutingStatus::MonoMixed => "音声経路: 音声はRXで混合 (Mono)",
+            AudioRoutingStatus::MonoMixed => tr!(
+                "音声経路: 音声はRXで混合 (Mono)",
+                "Audio path: mixed in the receiver (mono)"
+            ),
             AudioRoutingStatus::StereoIndependent => {
-                "音声経路: 独立ステレオ（TX1/TX2 は分離したチャンネル）"
+                tr!(
+                    "音声経路: 独立ステレオ（TX1/TX2 は分離したチャンネル）",
+                    "Audio path: independent stereo (TX1 and TX2 on separate channels)"
+                )
             }
-            AudioRoutingStatus::SafetyTrackMixed => "音声経路: Safety Track 混合",
-            AudioRoutingStatus::Unverified => "音声経路: 分離未確認",
+            AudioRoutingStatus::SafetyTrackMixed => tr!(
+                "音声経路: Safety Track 混合",
+                "Audio path: Safety Track mixed in"
+            ),
+            AudioRoutingStatus::Unverified => {
+                tr!("音声経路: 分離未確認", "Audio path: separation unverified")
+            }
         }
     }
 
     /// 補足説明。
     pub fn detail(&self) -> &'static str {
         if !self.observed {
-            return "RX の音声経路テレメトリは未受信です。推測で「分離できている」とは表示しません。";
+            return tr!(
+                "受信機から音声経路の情報が届いていません。分離済みとは表示しません。",
+                "No audio path info from the receiver yet, so the mics aren't shown as separated."
+            );
         }
         match self.status {
-            AudioRoutingStatus::MonoMixed => "受信機内で TX1/TX2 の音声がモノラルに混合されて出力されています。",
+            AudioRoutingStatus::MonoMixed => tr!(
+                "受信機が TX1/TX2 をモノラルに混合して出力しています。",
+                "The receiver is mixing TX1 and TX2 into a mono output."
+            ),
             AudioRoutingStatus::StereoIndependent => {
-                "受信機は独立チャンネル出力に対応した状態です（実際の録音/再生の分離は録音側で確認してください）。"
+                tr!(
+                    "受信機は独立チャンネル出力の設定です（実際の分離は録音側で確認してください）。",
+                    "The receiver is set to output separate channels (verify the separation in your recording app)."
+                )
             }
             AudioRoutingStatus::SafetyTrackMixed => {
-                "Safety Track（安全トラック）が混合された状態で出力されています。"
+                tr!(
+                    "Safety Track を混合して出力しています。",
+                    "The output has the Safety Track mixed in."
+                )
             }
-            AudioRoutingStatus::Unverified => "RX から音声経路の情報を確認できていません。",
+            AudioRoutingStatus::Unverified => tr!(
+                "受信機の音声経路を確認できていません。",
+                "Couldn't confirm the audio path from the receiver."
+            ),
         }
     }
 
@@ -340,7 +400,8 @@ pub enum IdentityBadge {
         /// 手動登録のラベル。
         label: String,
     },
-    /// 受信機単位で下ボタン操作を許可済み（TX 個体は特定しない）。
+    /// 受信機単位で下ボタンを使う（TX 個体は特定しない）。名前は設定ファイルの
+    /// 項目名に合わせたもので、許可の手順はもう無い。
     ReceiverConsent,
     /// 帰属が曖昧なためロック中。
     Ambiguous {
@@ -361,15 +422,25 @@ impl IdentityBadge {
     pub fn label(&self) -> String {
         match self {
             Self::SerialVerified { masked_serial } => {
-                format!("シリアル確認済み（14B・末尾マスク）: {masked_serial}")
+                trf!(
+                    "シリアル確認済み（14B・末尾マスク）: {masked_serial}",
+                    "Verified by serial (14 bytes, masked): {masked_serial}"
+                )
             }
-            Self::ManualVerified { label } => format!("手動登録で確認済み: {label}"),
-            Self::ReceiverConsent => {
-                "この受信機の下ボタン操作を許可済み（つながっているマイクすべてが対象）".to_string()
+            Self::ManualVerified { label } => trf!(
+                "手動登録で確認済み: {label}",
+                "Verified by manual registration: {label}"
+            ),
+            Self::ReceiverConsent => tr!(
+                "この受信機の下ボタン（つながっているマイクすべてが対象）",
+                "The lower button of this receiver (applies to every connected mic)"
+            )
+            .to_string(),
+            Self::Ambiguous { reason } => {
+                trf!("曖昧ロック中: {reason}", "Locked (ambiguous): {reason}")
             }
-            Self::Ambiguous { reason } => format!("曖昧ロック中: {reason}"),
-            Self::Unknown { reason } => format!("未確認: {reason}"),
-            Self::NotConnected => "未接続".to_string(),
+            Self::Unknown { reason } => trf!("未確認: {reason}", "Unverified: {reason}"),
+            Self::NotConnected => tr!("未接続", "Not connected").to_string(),
         }
     }
 
@@ -412,24 +483,28 @@ impl BatteryView {
     /// 短い表示（カード用）。残量としては読めない値なので段階表示にしない。
     pub fn short_label(&self) -> String {
         match (self.charging, self.gauge_raw) {
-            (true, _) => "充電中".to_string(),
-            (false, Some(raw)) => format!("電池 生値{raw}"),
-            (false, None) => "電池 情報なし".to_string(),
+            (true, _) => tr!("充電中", "Charging").to_string(),
+            (false, Some(raw)) => trf!("電池 生値{raw}", "Battery raw value {raw}"),
+            (false, None) => tr!("電池 情報なし", "No battery data").to_string(),
         }
     }
 
     /// 表示文字列。生値であり、残量としては未確認であることを明記する。
     pub fn text(&self) -> String {
         let charge = if self.charging {
-            "充電中"
+            tr!("充電中", "charging")
         } else {
-            "充電なし"
+            tr!("充電なし", "not charging")
         };
         match self.gauge_raw {
-            Some(raw) => format!(
-                "電池: {charge} / ゲージ生値 {raw}（1〜7。向きが未確認のため残量としては表示しません）"
+            Some(raw) => trf!(
+                "電池: {charge} / ゲージ生値 {raw}（1〜7。向きが未確認のため残量としては表示しません）",
+                "Battery: {charge} / raw gauge value {raw} (1-7; its direction is unverified, so it isn't shown as remaining charge)"
             ),
-            None => format!("電池: {charge} / ゲージ生値なし"),
+            None => trf!(
+                "電池: {charge} / ゲージ生値なし",
+                "Battery: {charge} / no raw gauge value"
+            ),
         }
     }
 }
@@ -479,17 +554,18 @@ impl TxCardView {
     pub fn summary_line(&self) -> String {
         let battery = match &self.battery {
             Some(b) => b.text(),
-            None => "電池: 未取得".to_string(),
+            None => tr!("電池: 未取得", "Battery: not available").to_string(),
         };
-        format!(
+        trf!(
             "{}「{}」 / {} / {} / {} / 操作モード: {}",
+            "{} \"{}\" / {} / {} / {} / Control mode: {}",
             self.slot_label,
             self.display_name,
             self.identity.label(),
             if self.connected {
-                "接続"
+                tr!("接続", "Connected")
             } else {
-                "未接続"
+                tr!("未接続", "Not connected")
             },
             battery,
             self.mode_label
@@ -501,10 +577,10 @@ impl TxCardView {
 pub fn mask_serial_tail(serial: &str) -> String {
     let chars: Vec<char> = serial.chars().collect();
     if chars.len() <= 4 {
-        return format!("****（{}文字）", chars.len());
+        return trf!("****（{}文字）", "**** ({} characters)", chars.len());
     }
     let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("…{tail}（{}文字）", chars.len())
+    trf!("…{tail}（{}文字）", "…{tail} ({} characters)", chars.len())
 }
 
 /// スロットの短いラベル。
@@ -516,17 +592,17 @@ pub const fn tx_slot_label(slot: TxSlot) -> &'static str {
 }
 
 /// ユーザー名未設定時の既定名。
-pub const fn default_tx_name(slot: TxSlot) -> &'static str {
+pub fn default_tx_name(slot: TxSlot) -> &'static str {
     match slot {
-        TxSlot::Tx1 => "マイク 1",
-        TxSlot::Tx2 => "マイク 2",
+        TxSlot::Tx1 => tr!("マイク 1", "Mic 1"),
+        TxSlot::Tx2 => tr!("マイク 2", "Mic 2"),
     }
 }
 
 /// 操作モードの日本語ラベル。
-pub const fn tx_mode_label(mode: TxMode) -> &'static str {
+pub fn tx_mode_label(mode: TxMode) -> &'static str {
     match mode {
-        TxMode::Normal => "通常 (Normal)",
+        TxMode::Normal => tr!("通常 (Normal)", "Normal"),
         TxMode::Skydive => "Skydive",
     }
 }
@@ -539,13 +615,16 @@ pub const TX_SLOTS: [TxSlot; 2] = [TxSlot::Tx1, TxSlot::Tx2];
 // ---------------------------------------------------------------------------
 
 /// Skydive の聞き取り状態の日本語ラベル。
-pub const fn skydive_state_label(state: SkydiveState) -> &'static str {
+pub fn skydive_state_label(state: SkydiveState) -> &'static str {
     match state {
-        SkydiveState::NotRunning => "未起動 (NotRunning)",
-        SkydiveState::IdleNotListening => "待機中・未聞き取り (IdleNotListening)",
-        SkydiveState::Listening => "聞き取り中 (Listening)",
-        SkydiveState::TaskRunning => "タスク実行中 (TaskRunning)",
-        SkydiveState::Unknown => "状態不明 (Unknown)",
+        SkydiveState::NotRunning => tr!("未起動 (NotRunning)", "Not running"),
+        SkydiveState::IdleNotListening => tr!(
+            "待機中・未聞き取り (IdleNotListening)",
+            "Idle, not listening"
+        ),
+        SkydiveState::Listening => tr!("聞き取り中 (Listening)", "Listening"),
+        SkydiveState::TaskRunning => tr!("タスク実行中 (TaskRunning)", "Task running"),
+        SkydiveState::Unknown => tr!("状態不明 (Unknown)", "Unknown"),
     }
 }
 
@@ -560,6 +639,8 @@ pub struct ActionResultView {
     pub dry_run: bool,
     /// ショートカット送信を伴ったか。
     pub shortcut: Option<String>,
+    /// Skydive のプロセスが無く、アプリの起動を伴ったか（起動したアプリの ID）。
+    pub app_launch: Option<String>,
     /// 結果。
     pub result: TargetResult,
     /// 記録時刻（アプリ起動からの経過ミリ秒）。
@@ -570,22 +651,34 @@ impl ActionResultView {
     /// 表示文字列。
     pub fn summary(&self) -> String {
         let outcome = match &self.result {
-            TargetResult::Confirmed => "確認済み".to_string(),
-            TargetResult::Unconfirmed(detail) => format!("未確認: {detail}"),
-            TargetResult::Rejected(detail) => format!("拒否: {detail}"),
+            TargetResult::Confirmed => tr!("確認済み", "Confirmed").to_string(),
+            TargetResult::Unconfirmed(detail) => trf!("未確認: {detail}", "Unconfirmed: {detail}"),
+            TargetResult::Rejected(detail) => trf!("拒否: {detail}", "Rejected: {detail}"),
         };
         let mode = if self.dry_run {
-            "Dry-Run（実操作なし）"
+            tr!("Dry-Run（実操作なし）", "Dry run (no real action)")
         } else {
             "Live"
         };
-        let shortcut = match &self.shortcut {
-            Some(name) => format!(" / ショートカット: {name}"),
+        // 起動の方式が分かるように、アプリの起動とショートカットを別々に出す
+        //（両方あるときは、アプリを起動したあとにショートカットを送っている）。
+        let app = match &self.app_launch {
+            Some(id) => trf!(" / アプリ起動: {id}", " / app launch: {id}"),
             None => String::new(),
         };
-        format!(
-            "直近の操作: {}（操作前: {}{}） → {} [{}]",
-            self.action, self.state_before, shortcut, outcome, mode
+        let shortcut = match &self.shortcut {
+            Some(name) => trf!(" / ショートカット: {name}", " / shortcut: {name}"),
+            None => String::new(),
+        };
+        trf!(
+            "直近の操作: {}（操作前: {}{}{}） → {} [{}]",
+            "Last action: {} (before: {}{}{}) → {} [{}]",
+            self.action,
+            self.state_before,
+            app,
+            shortcut,
+            outcome,
+            mode
         )
     }
 }
@@ -612,16 +705,18 @@ impl SkydiveStatusView {
     pub fn summary_line(&self) -> String {
         let last = match &self.last_result {
             Some(result) => result.summary(),
-            None => "直近の操作: なし".to_string(),
+            None => tr!("直近の操作: なし", "Last action: none").to_string(),
         };
-        format!(
+        trf!(
             "Skydive: {} / 理由: {} / {last}",
-            self.state_label, self.reason
+            "Skydive: {} / Reason: {} / {last}",
+            self.state_label,
+            self.reason
         )
     }
 }
 
-/// Skydive 操作ヘルパー（`smb-app.exe --skydive-helper` として昇格起動される極小の裏方モード）の表示用の状態。
+/// Skydive 操作ヘルパー（`skydive-dot-mic-bridge.exe --skydive-helper` として昇格起動される極小の裏方モード）の表示用の状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkydiveHelperState {
     /// 未接続（ローカル読み取りのみ。Skydive の操作は行わない）。
@@ -648,10 +743,10 @@ impl SkydiveHelperState {
     /// 日本語ラベル。
     pub fn label_ja(self) -> &'static str {
         match self {
-            Self::Disconnected => "未接続",
-            Self::Starting => "確認中",
-            Self::Connected => "接続中",
-            Self::Error => "エラー",
+            Self::Disconnected => tr!("未接続", "Not connected"),
+            Self::Starting => tr!("確認中", "Checking"),
+            Self::Connected => tr!("接続中", "Connected"),
+            Self::Error => tr!("エラー", "Error"),
         }
     }
 }
@@ -679,8 +774,11 @@ impl SkydiveHelperView {
         Self {
             state: SkydiveHelperState::Disconnected,
             pid: None,
-            detail_ja: "未接続です（状態の読み取りと表示のみ。Skydive の操作は行いません）。"
-                .to_string(),
+            detail_ja: tr!(
+                "未接続です。状態の表示のみで、Skydive は操作しません。",
+                "Not connected. The state is shown, but Skydive isn't controlled."
+            )
+            .to_string(),
         }
     }
 
@@ -689,7 +787,11 @@ impl SkydiveHelperView {
         Self {
             state: SkydiveHelperState::Starting,
             pid: None,
-            detail_ja: "管理者の確認とヘルパー接続を待っています…".to_string(),
+            detail_ja: tr!(
+                "UAC の承認とヘルパーの接続を待っています…",
+                "Waiting for UAC approval and the helper…"
+            )
+            .to_string(),
         }
     }
 
@@ -698,8 +800,9 @@ impl SkydiveHelperView {
         Self {
             state: SkydiveHelperState::Connected,
             pid: Some(pid),
-            detail_ja: format!(
-                "接続中（PID {pid}）。Skydive の操作（マイク開始/停止・タスク停止）はこのヘルパーが行います。"
+            detail_ja: trf!(
+                "接続中（PID {pid}）。Skydive の操作（マイク開始/停止・タスク停止）はこのヘルパーが行います。",
+                "Connected (PID {pid}). This helper controls Skydive (starting and stopping the mic, stopping the task)."
             ),
         }
     }
@@ -749,13 +852,15 @@ impl SkydiveHelperView {
     /// 1 行の要約。
     pub fn summary_line(&self) -> String {
         match self.pid {
-            Some(pid) => format!(
+            Some(pid) => trf!(
                 "Skydive 操作ヘルパー: {}（PID {pid}）— {}",
+                "Skydive control helper: {} (PID {pid}) — {}",
                 self.state.label_ja(),
                 self.detail_ja
             ),
-            None => format!(
+            None => trf!(
                 "Skydive 操作ヘルパー: {} — {}",
+                "Skydive control helper: {} — {}",
                 self.state.label_ja(),
                 self.detail_ja
             ),
@@ -783,31 +888,39 @@ pub struct GuardWarningView {
 }
 
 /// Guard トリガーの日本語ラベル。
-pub const fn guard_trigger_label(trigger: GuardTrigger) -> &'static str {
+pub fn guard_trigger_label(trigger: GuardTrigger) -> &'static str {
     match trigger {
-        GuardTrigger::RxDisconnected => "RX 切断",
-        GuardTrigger::TxDisconnected => "TX 切断",
-        GuardTrigger::SystemResume => "スリープ復帰",
-        GuardTrigger::AppExit => "アプリ終了",
-        GuardTrigger::MasterDisabled => "マスター無効",
-        GuardTrigger::ModeChanged => "モード変更",
-        GuardTrigger::StateSync => "状態同期",
-        GuardTrigger::MaxDurationReached => "聞き取りの上限時間",
-        GuardTrigger::AttributionChanged => "マイクの見え方の変化",
+        GuardTrigger::RxDisconnected => tr!("RX 切断", "receiver disconnected"),
+        GuardTrigger::TxDisconnected => tr!("TX 切断", "mic disconnected"),
+        GuardTrigger::SystemResume => tr!("スリープ復帰", "resume from sleep"),
+        GuardTrigger::AppExit => tr!("アプリ終了", "app exit"),
+        GuardTrigger::MasterDisabled => tr!("マスター無効", "master switch off"),
+        GuardTrigger::ModeChanged => tr!("モード変更", "mode change"),
+        GuardTrigger::StateSync => tr!("状態同期", "state sync"),
+        GuardTrigger::MaxDurationReached => tr!("上限時間", "listening time limit"),
+        GuardTrigger::AttributionChanged => {
+            tr!("マイク構成の変化", "change in which mics are seen")
+        }
     }
 }
 
 impl GuardWarningView {
     /// 警告バナーの見出し。
     pub fn title(&self) -> String {
-        format!("Listen-Guard 警告（{}）", guard_trigger_label(self.trigger))
+        trf!(
+            "Listen-Guard 警告（{}）",
+            "Listen-Guard warning ({})",
+            guard_trigger_label(self.trigger)
+        )
     }
 
     /// 警告バナーの本文。
     pub fn body(&self) -> String {
-        format!(
+        trf!(
             "聞き取り停止を確認できませんでした（対象: {} / {}）。Windows のマイクミュートや代用ショートカットは使わず、Skydive の画面上で状態を確認してください。",
-            self.target, self.detail
+            "Couldn't confirm that listening stopped (target: {} / {}). Check the state in the Skydive window instead of using the Windows mic mute or a substitute shortcut.",
+            self.target,
+            self.detail
         )
     }
 }
@@ -827,10 +940,10 @@ pub enum DetectionMethod {
 
 impl DetectionMethod {
     /// 表示ラベル。
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Hid => "HID",
-            Self::WinUsbPassiveBulk => "WinUSB パッシブ Bulk",
+            Self::WinUsbPassiveBulk => tr!("WinUSB パッシブ Bulk", "WinUSB passive bulk"),
         }
     }
 }
@@ -853,13 +966,16 @@ pub enum DetectionState {
 
 impl DetectionState {
     /// 表示ラベル。
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Ready => "利用可能",
-            Self::NotBound => "未バインド（ドライバー未導入）",
-            Self::NotPresent => "未検出",
-            Self::Unverified => "未確認",
-            Self::Error => "確認エラー",
+            Self::Ready => tr!("利用可能", "Available"),
+            Self::NotBound => tr!(
+                "未バインド（ドライバー未導入）",
+                "Not bound (driver not installed)"
+            ),
+            Self::NotPresent => tr!("未検出", "Not detected"),
+            Self::Unverified => tr!("未確認", "Unverified"),
+            Self::Error => tr!("確認エラー", "Check failed"),
         }
     }
 }
@@ -878,8 +994,9 @@ pub struct DetectionMethodStatus {
 impl DetectionMethodStatus {
     /// 1 行の表示文字列。
     pub fn line(&self) -> String {
-        format!(
+        trf!(
             "検出方法 {}: {} — {}",
+            "Detection method {}: {} — {}",
             self.method.label(),
             self.state.label(),
             self.detail
@@ -902,12 +1019,12 @@ impl Default for DetectionStatusView {
             hid: DetectionMethodStatus {
                 method: DetectionMethod::Hid,
                 state: DetectionState::Unverified,
-                detail: "まだ確認していません".to_string(),
+                detail: tr!("まだ確認していません", "Not checked yet").to_string(),
             },
             bulk: DetectionMethodStatus {
                 method: DetectionMethod::WinUsbPassiveBulk,
                 state: DetectionState::Unverified,
-                detail: "まだ確認していません".to_string(),
+                detail: tr!("まだ確認していません", "Not checked yet").to_string(),
             },
         }
     }
@@ -921,8 +1038,9 @@ impl DetectionStatusView {
 
     /// 1 行の要約。
     pub fn summary_line(&self) -> String {
-        format!(
+        trf!(
             "検出方法: HID={} / WinUSB パッシブ Bulk={}",
+            "Detection methods: HID={} / WinUSB passive bulk={}",
             self.hid.state.label(),
             self.bulk.state.label()
         )
@@ -936,6 +1054,14 @@ impl DetectionStatusView {
 /// 下ボタンの音量アップ抑止は設定ではなく自動（下ボタンで Skydive を操作できる間だけ）。
 pub const VOLUME_UP_SUPPRESSION_LINE: &str =
     "下ボタンの音量アップを防ぐ: 自動（下ボタンで Skydive を操作できる間だけ）";
+
+/// [`VOLUME_UP_SUPPRESSION_LINE`] を表示言語で返す。
+pub fn volume_up_suppression_line() -> &'static str {
+    tr!(
+        VOLUME_UP_SUPPRESSION_LINE,
+        "Block volume up from the lower button: automatic (only while the lower button can control Skydive)"
+    )
+}
 
 /// 設定項目の表示。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -958,31 +1084,43 @@ impl SettingsView {
     /// 起動ショートカットの表示文字列。未設定は勝手に既定値を作らない。
     pub fn shortcut_text(&self) -> String {
         match &self.skydive_launch_shortcut {
-            None => "未設定（起動ショートカットなし。NotRunning 時は起動しません）".to_string(),
+            None => tr!(
+                "未設定（起動ショートカットなし。NotRunning 時は起動しません）",
+                "Not set (no launch shortcut; Skydive won't be launched when it isn't running)"
+            )
+            .to_string(),
             Some(raw) => match smb_skydive::ShortcutSpec::parse(raw) {
                 Ok(spec) => spec.canonical_string(),
-                Err(_) => format!("設定不正（無効な値）: {raw}"),
+                Err(_) => trf!(
+                    "設定不正（無効な値）: {raw}",
+                    "Invalid setting (not a valid value): {raw}"
+                ),
             },
         }
     }
 
     /// 二連続押下判定窓の表示文字列。
     pub fn double_tap_text(&self) -> String {
-        format!(
+        trf!(
             "二連続押下判定窓: {} ms / 二連続押下: {}",
+            "Double-press window: {} ms / Double press: {}",
             self.double_tap_window_ms,
             if self.double_press_verified {
-                "実機確認済み（有効）"
+                tr!("実機確認済み（有効）", "verified on hardware (enabled)")
             } else {
-                "未確認（短押しのみ発火）"
+                tr!(
+                    "未確認（短押しのみ発火）",
+                    "unverified (only a short press fires)"
+                )
             }
         )
     }
 
     /// 1回押しで起動と開始トグルボタンの表示文字列。
     pub fn smart_single_press_text(&self) -> String {
-        format!(
-            "1回押しで起動と開始（タスク実行中→停止）: {}",
+        trf!(
+            "作業中の1回押しで停止: {}",
+            "Press once to stop a task: {}",
             if self.smart_single_press { "ON" } else { "OFF" }
         )
     }
@@ -990,9 +1128,17 @@ impl SettingsView {
     /// 自動起動の表示文字列。
     pub fn autostart_text(&self) -> String {
         if self.autostart_enabled {
-            "自動起動: ON（HKCU\\...\\Run に登録済み）".to_string()
+            tr!(
+                "自動起動: ON（HKCU\\...\\Run に登録済み）",
+                "Start with Windows: ON (registered under HKCU\\...\\Run)"
+            )
+            .to_string()
         } else {
-            "自動起動: OFF（初期設定）".to_string()
+            tr!(
+                "自動起動: OFF（初期設定）",
+                "Start with Windows: OFF (default)"
+            )
+            .to_string()
         }
     }
 }
@@ -1015,24 +1161,24 @@ pub struct CapabilityLine {
 }
 
 /// Capability の日本語名。
-pub const fn capability_japanese_label(capability: Capability) -> &'static str {
+pub fn capability_japanese_label(capability: Capability) -> &'static str {
     match capability {
-        Capability::TxUniqueId => "TX 個体 ID（シリアル）",
-        Capability::PerTxAttribution => "TX 個体の帰属特定",
-        Capability::LowerShortPress => "下ボタン: 短押し",
-        Capability::LowerDoublePress => "下ボタン: 二連続押下",
-        Capability::LowerLongPress => "下ボタン: 長押し",
-        Capability::BatteryTelemetry => "電池テレメトリ",
-        Capability::AudioModeTelemetry => "音声モードテレメトリ",
+        Capability::TxUniqueId => tr!("TX 個体 ID（シリアル）", "Mic unit ID (serial)"),
+        Capability::PerTxAttribution => tr!("TX 個体の帰属特定", "Per-mic attribution"),
+        Capability::LowerShortPress => tr!("下ボタン: 短押し", "Lower button: short press"),
+        Capability::LowerDoublePress => tr!("下ボタン: 二連続押下", "Lower button: double press"),
+        Capability::LowerLongPress => tr!("下ボタン: 長押し", "Lower button: long press"),
+        Capability::BatteryTelemetry => tr!("電池テレメトリ", "Battery telemetry"),
+        Capability::AudioModeTelemetry => tr!("音声モードテレメトリ", "Audio mode telemetry"),
     }
 }
 
 /// 三値状態の日本語ラベル。未確認を「動作済み」と読ませない。
-pub const fn support_state_label(state: SupportState) -> &'static str {
+pub fn support_state_label(state: SupportState) -> &'static str {
     match state {
-        SupportState::Verified => "確認済み",
-        SupportState::Unsupported => "未対応（確認済み）",
-        SupportState::Unverified => "未確認",
+        SupportState::Verified => tr!("確認済み", "Verified"),
+        SupportState::Unsupported => tr!("未対応（確認済み）", "Not supported (verified)"),
+        SupportState::Unverified => tr!("未確認", "Unverified"),
     }
 }
 
@@ -1070,6 +1216,10 @@ pub struct RxManualBindingFacts {
 /// スナップショット構築の材料（`runtime.rs` が収集する）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapshotFacts {
+    /// Read-only status shown on the home tab.
+    pub home: HomeStatus,
+    /// Native selector presentation, independent of the WebView.
+    pub selector: SelectorView,
     /// 現在の設定。
     pub config: AppConfig,
     /// Dry-Run モードか。
@@ -1113,6 +1263,24 @@ pub struct SnapshotFacts {
     pub control: ControlFacts,
 }
 
+/// Presence checks for devices and windows shown on the home tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HomeStatus {
+    /// An active DJI capture endpoint was found by Windows.
+    pub dji_capture_present: Option<bool>,
+    /// A matching Dot window was found without opening or inspecting it.
+    pub dots_window_present: Option<bool>,
+}
+
+/// Phase plus the worker's monotonic time origin for overlay animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SelectorView {
+    /// Current overlay contents.
+    pub phase: crate::selector::SelectorPhase,
+    /// Start of the worker clock. None when this worker has no selector.
+    pub epoch: Option<std::time::Instant>,
+}
+
 /// エンジンから読み取った「いま下ボタンを押したらどうなるか」の材料。
 ///
 /// 既定値は「受信機なし・保留なし・テレメトリなし」。
@@ -1124,8 +1292,6 @@ pub struct ControlFacts {
     pub stop_unconfirmed: bool,
     /// 直近のボタン押下に対するフィードバック（何もしなかった場合の理由を含む）。
     pub last_feedback: Option<PressFeedback>,
-    /// 「下ボタンを押して許可」の待機中なら、残り時間（ms）。
-    pub consent_pending_remaining_ms: Option<u64>,
     /// アプリが始めた聞き取りが上限時間で自動停止されるまでの残り時間（ms）。
     pub listening_remaining_ms: Option<u64>,
     /// 接続中の受信機が報告した TX テレメトリ（Bulk 受信時のみ）。
@@ -1138,26 +1304,31 @@ impl Default for ControlFacts {
             readiness: PressReadiness::NoReceiver,
             stop_unconfirmed: false,
             last_feedback: None,
-            consent_pending_remaining_ms: None,
             listening_remaining_ms: None,
             telemetry: Vec::new(),
         }
     }
 }
 
-/// 受信機単位の許可（下ボタンで Skydive を操作）の表示用の状態。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ConsentView {
-    /// 接続中の受信機に許可の記録があるか。
-    pub has_consent: bool,
-    /// 「下ボタンで Skydive を操作」が ON か（許可の記録があり、かつ ON）。
-    pub button_control: bool,
-    /// 「下ボタンを押して許可」の待機中か。
-    pub pending: bool,
-    /// 待機の残り時間（ms）。
-    pub pending_remaining_ms: Option<u64>,
-    /// いま「下ボタンを押して許可」を始められるか（受信機が 1 台で未許可、待機中でない）。
-    pub can_begin: bool,
+/// 接続中の受信機の「下ボタンで操作する」スイッチの表示用の状態。
+///
+/// 許可の手順は無い。受信機は最初から ON で、ユーザーが OFF にしたときだけ OFF。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ButtonControlView {
+    /// いま切り替えられるか（受信機が 1 台だけつながっていて、マイクごとの
+    /// カードが出ていない。カードがあるときは、カードのスイッチで操作する）。
+    pub available: bool,
+    /// ON か。受信機がつながっていないときは、既定の ON を示す。
+    pub enabled: bool,
+}
+
+impl Default for ButtonControlView {
+    fn default() -> Self {
+        Self {
+            available: false,
+            enabled: true,
+        }
+    }
 }
 
 /// PC 側の聞き取り上限時間の表示用の状態。
@@ -1173,19 +1344,145 @@ impl ListeningLimitView {
     /// 設定の表示文字列。
     pub fn text(&self) -> String {
         match self.max_minutes {
-            Some(minutes) => format!(
-                "聞き取りの上限時間: {minutes} 分（このアプリが始めた聞き取りだけを自動で止めます）"
+            Some(minutes) => trf!(
+                "聞き取りの上限時間: {minutes} 分（このアプリが始めた聞き取りだけを自動で止めます）",
+                "Listening time limit: {minutes} min (only listening started by this app is stopped automatically)"
             ),
-            None => "聞き取りの上限時間: なし".to_string(),
+            None => tr!("聞き取りの上限時間: なし", "Listening time limit: none").to_string(),
         }
+    }
+}
+
+/// What is known, when the screen is drawn, about what a press could do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressProspect {
+    /// A press ends Skydive listening or stops its task (no picker).
+    pub stops_skydive: bool,
+    /// The ChatGPT window was not found missing.
+    pub dots_startable: bool,
+    /// Skydive is listening or otherwise using the microphone.
+    pub mic_busy: bool,
+}
+
+/// The sentence under the headline: what the next press of the lower button
+/// does, for what the button is set to control. `None` keeps the Skydive
+/// sentence (the button controls Skydive only, a press would stop Skydive,
+/// or a settings preview is showing).
+///
+/// It follows the same rules as [`crate::selector::Selector::press`], from
+/// what the screen last knew. The press itself decides again from a fresh
+/// reading.
+pub fn selector_next_press(
+    phase: crate::selector::SelectorPhase,
+    settings: &smb_core::config::SelectorSettings,
+    prospect: PressProspect,
+) -> Option<String> {
+    use crate::selector::SelectorPhase;
+    use smb_core::config::ButtonTarget;
+    Some(
+        match phase {
+            SelectorPhase::Selecting { preview: false, .. } => tr!(
+                "選びたい方が光ったら、下ボタンをもう1回押してください",
+                "Press the lower button again when your choice lights up"
+            ),
+            SelectorPhase::DotsOpening { undo: true, .. } => tr!(
+                "ChatGPT で Dot を開いています。いま下ボタンを押すと取り消します",
+                "Opening Dot in ChatGPT. Press the lower button now to cancel"
+            ),
+            SelectorPhase::DotsOpening { undo: false, .. } => tr!(
+                "ChatGPT で Dot を開いています。開いたら音声入力を始めます",
+                "Opening Dot in ChatGPT. Dictation starts once it is open"
+            ),
+            SelectorPhase::DotsStarting { undo: true, .. } => tr!(
+                "いま下ボタンを押すと、送信せずに取り消します",
+                "Press the lower button now to cancel without sending"
+            ),
+            SelectorPhase::DotsStarting { undo: false, .. } => tr!(
+                "音声入力が始まるのを待っています",
+                "Waiting for dictation to start"
+            ),
+            SelectorPhase::DotsListening { submit: true, .. } => tr!(
+                "話し終えたら下ボタンを押すと、終了して送信します",
+                "When you finish, press the lower button to send"
+            ),
+            SelectorPhase::DotsListening { submit: false, .. } => tr!(
+                "話し終えたら下ボタンを押すと、終了します（送信しません）",
+                "When you finish, press the lower button to stop (nothing is sent)"
+            ),
+            SelectorPhase::DotsCancelling { .. } => tr!(
+                "音声入力を取り消しています（送信しません）",
+                "Canceling dictation. Nothing will be sent"
+            ),
+            SelectorPhase::DotsPending { .. } => tr!(
+                "送信できるようになるまで待っています",
+                "Waiting until it can be sent"
+            ),
+            SelectorPhase::Idle | SelectorPhase::Notice { .. } => match settings.target {
+                ButtonTarget::Skydive => return None,
+                // The press goes to Skydive (it listens, works or holds the
+                // microphone): the sentence is the one of a Skydive press.
+                ButtonTarget::Both if prospect.stops_skydive || prospect.mic_busy => return None,
+                ButtonTarget::Both => tr!(
+                    "下ボタンを押すと、Skydive と Dot から選べます",
+                    "Press the lower button to choose Skydive or Dot"
+                ),
+                ButtonTarget::Dots if prospect.mic_busy => tr!(
+                    "Skydive がマイクを使っている間は、Dot を始めません",
+                    "Dot can't start while Skydive is using the microphone"
+                ),
+                ButtonTarget::Dots if !prospect.dots_startable => tr!(
+                    "ChatGPT アプリを開くと、下ボタンで Dot を始められます",
+                    "Open the ChatGPT app to start Dot with the lower button"
+                ),
+                ButtonTarget::Dots => tr!(
+                    "下ボタンを押すと Dot の音声入力を始めます",
+                    "Press the lower button to start Dot dictation"
+                ),
+            },
+            SelectorPhase::Selecting { preview: true, .. }
+            | SelectorPhase::DotsSubmitted { .. } => return None,
+        }
+        .to_string(),
+    )
+}
+
+/// Colour and headline while the button controls Dot only and nothing is in
+/// progress. Skydive is not operated in that mode, so nothing about starting
+/// or connecting Skydive is asked of the user here.
+pub(crate) fn dots_only_headline(prospect: PressProspect) -> (BridgeVisualState, &'static str) {
+    if prospect.mic_busy {
+        (
+            BridgeVisualState::Inactive,
+            tr!(
+                "Skydive がマイクを使っています",
+                "Skydive is using the microphone"
+            ),
+        )
+    } else if !prospect.dots_startable {
+        (
+            BridgeVisualState::NeedsAttention,
+            tr!("ChatGPT が開いていません", "ChatGPT isn't open"),
+        )
+    } else {
+        (BridgeVisualState::Ready, tr!("準備 OK", "Ready"))
     }
 }
 
 /// ダッシュボードに表示する全内容のスナップショット。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DashboardSnapshot {
+    /// Read-only status shown on the home tab.
+    pub home: HomeStatus,
+    /// State needed by the native overlay.
+    pub selector: SelectorView,
+    /// Current persisted selector settings.
+    pub selector_settings: smb_core::config::SelectorSettings,
+    /// Look and place of the on-screen prompt.
+    pub overlay: smb_core::config::OverlaySettings,
+    /// The stored display language preference.
+    pub language: smb_core::i18n::LanguageSetting,
     /// エンジンのマスタースイッチ。このアプリでは常に有効（操作の ON/OFF は
-    /// 「下ボタンで Skydive を操作」の 1 つだけで、画面にもトレイにも出さない）。
+    /// 「下ボタンで操作する」の 1 つだけで、画面にもトレイにも出さない）。
     pub master_enabled: bool,
     /// Dry-Run モードか。
     pub dry_run: bool,
@@ -1226,6 +1523,9 @@ pub struct DashboardSnapshot {
     pub rx_count: usize,
     /// 手動登録が自動解除された累計回数。
     pub binding_revocations: u64,
+    /// ダッシュボードを前面へ戻す合図の累計回数（増えたときに 1 回だけ戻す。
+    /// 画面の内容には出さない）。
+    pub refocus_seq: u64,
     /// 下部リンクなどの実機ボタン入力を受けた累計回数（画面の反応表示用）。
     pub press_seq: u64,
     /// 直近の入力の帰属先。帰属できない・実行しなかった入力は `None`。
@@ -1234,8 +1534,8 @@ pub struct DashboardSnapshot {
     pub status: BridgeStatus,
     /// 直近のボタン押下に対するフィードバック（何もしなかった理由を含む）。
     pub last_feedback: Option<PressFeedback>,
-    /// 受信機単位の許可の状態。
-    pub consent: ConsentView,
+    /// 接続中の受信機の「下ボタンで操作する」スイッチ。
+    pub button_control: ButtonControlView,
     /// PC 側の聞き取り上限時間。
     pub listening_limit: ListeningLimitView,
 }
@@ -1244,17 +1544,29 @@ impl DashboardSnapshot {
     /// Dry-Run の表示文字列。
     pub fn dry_run_text(&self) -> String {
         if self.dry_run {
-            "Dry-Run: 有効（状態読み取りと意図ログのみ・実操作なし）".to_string()
+            tr!(
+                "Dry-Run: 有効（状態読み取りと意図ログのみ・実操作なし）",
+                "Dry run: on (reads the state and logs intent only, no real action)"
+            )
+            .to_string()
         } else {
-            "Dry-Run: 無効（Live・確認できた操作のみ実行）".to_string()
+            tr!(
+                "Dry-Run: 無効（Live・確認できた操作のみ実行）",
+                "Dry run: off (live, only confirmed actions are performed)"
+            )
+            .to_string()
         }
     }
 
     /// トレイのツールチップ用の短い要約。
     pub fn tray_tooltip(&self) -> String {
         format!(
-            "Skydive Mic Bridge — {}{} / Skydive: {}",
-            if self.dry_run { "Dry-Run / " } else { "" },
+            "Skydive + Dot Mic Bridge — {}{} / Skydive: {}",
+            if self.dry_run {
+                tr!("Dry-Run / ", "Dry run / ")
+            } else {
+                ""
+            },
             self.rx.connection_text,
             self.skydive.state_label
         )
@@ -1266,34 +1578,45 @@ impl DashboardSnapshot {
     /// 同じ文言を自己チェックの要約にも使う。
     pub fn skydive_mic_text(&self) -> String {
         match self.skydive_mic_active {
-            Some(true) => {
-                "Skydive マイク使用状態（WASAPI 実測）: いま Skydive がマイクを使っています"
-                    .to_string()
-            }
-            Some(false) => {
-                "Skydive マイク使用状態（WASAPI 実測）: いま Skydive はマイクを使っていません"
-                    .to_string()
-            }
-            None => "Skydive マイク使用状態: 未確認（WASAPI 実測を取得できていません）".to_string(),
+            Some(true) => tr!(
+                "Skydive マイク使用状態（WASAPI 実測）: いま Skydive がマイクを使っています",
+                "Skydive mic use (measured with WASAPI): Skydive is using the mic now"
+            )
+            .to_string(),
+            Some(false) => tr!(
+                "Skydive マイク使用状態（WASAPI 実測）: いま Skydive はマイクを使っていません",
+                "Skydive mic use (measured with WASAPI): Skydive isn't using the mic now"
+            )
+            .to_string(),
+            None => tr!(
+                "Skydive マイク使用状態: 未確認（WASAPI 実測を取得できていません）",
+                "Skydive mic use: unverified (no WASAPI measurement available)"
+            )
+            .to_string(),
         }
     }
 
     /// 自己チェックやテストで使う、全項目のテキスト要約。
     pub fn summary_lines(&self) -> Vec<String> {
         let mut lines = vec![
-            format!("表示: {}", self.diagnostic_mode.label()),
-            format!(
+            trf!("表示: {}", "View: {}", self.diagnostic_mode.label()),
+            trf!(
                 "状態: {}（{}）— {}",
+                "Status: {} ({}) — {}",
                 self.status.state.label_ja(),
                 self.status.state.color_name(),
                 self.status.headline_ja
             ),
-            format!("いま下ボタンを押すと: {}", self.status.next_press_ja),
+            trf!(
+                "いま下ボタンを押すと: {}",
+                "Pressing the lower button now: {}",
+                self.status.next_press_ja
+            ),
             self.listening_limit.text(),
             self.dry_run_text(),
             self.rx.summary_line(),
             self.audio_path.headline().to_string(),
-            AUDIO_PATH_NOTE.to_string(),
+            audio_path_note().to_string(),
         ];
         for card in &self.tx_cards {
             lines.push(card.summary_line());
@@ -1303,8 +1626,9 @@ impl DashboardSnapshot {
             lines.push(result.summary());
         }
         lines.push(self.skydive_helper.summary_line());
-        lines.push(format!(
+        lines.push(trf!(
             "Skydive 権限ブロック: {}",
+            "Skydive permission block: {}",
             self.skydive_permission_required
         ));
         lines.push(self.skydive_mic_text());
@@ -1313,17 +1637,27 @@ impl DashboardSnapshot {
             lines.push(warning.body());
         }
         lines.extend(self.detection.lines());
-        lines.push(format!(
+        lines.push(trf!(
             "起動ショートカット: {}",
+            "Launch shortcut: {}",
             self.settings.shortcut_text()
         ));
         lines.push(self.settings.double_tap_text());
         lines.push(self.settings.smart_single_press_text());
-        lines.push(VOLUME_UP_SUPPRESSION_LINE.to_string());
+        lines.push(volume_up_suppression_line().to_string());
         lines.push(self.settings.autostart_text());
-        lines.push(format!("設定ファイル: {}", self.settings.config_path));
+        lines.push(trf!(
+            "設定ファイル: {}",
+            "Settings file: {}",
+            self.settings.config_path
+        ));
         for line in &self.capabilities {
-            lines.push(format!("機能確認 {}: {}", line.label, line.state_label));
+            lines.push(trf!(
+                "機能確認 {}: {}",
+                "Capability {}: {}",
+                line.label,
+                line.state_label
+            ));
         }
         lines
     }
@@ -1355,23 +1689,9 @@ fn build_tx_card(slot: TxSlot, facts: &SnapshotFacts) -> TxCardView {
         .iter()
         .position(|obs| obs.slot == slot && obs.rx_instance_id == receiver.instance_id);
     let Some(index) = observation_index else {
-        // 受信機単位の許可（永続）がある場合は、TX 個体を特定しないまま TX1 カードに
-        // 「この受信機の下ボタン」として表示する。エンジンの帰属と同じ優先順位。
-        if slot == TxSlot::Tx1
-            && facts
-                .config
-                .receiver_consent(&receiver.instance_id)
-                .is_some()
-        {
-            if let Some(scope) = TxId::receiver_scope(&receiver.instance_id) {
-                let mut card = base;
-                card.connected = true;
-                apply_verified_tx(&mut card, facts, &scope, IdentityBadge::ReceiverConsent);
-                return card;
-            }
-        }
         // ゼロドライバー HID 単体運用では、ユーザーが明示登録した RX 単位の
         // 手動バインドを TX1 カードとして表示する（TX2 には割り当てない）。
+        // エンジンの帰属と同じ優先順位（手動登録 → 受信機単位）。
         if slot == TxSlot::Tx1 {
             if let Some(binding) = &facts.rx_manual_binding {
                 if binding.rx_instance_id == receiver.instance_id {
@@ -1388,14 +1708,13 @@ fn build_tx_card(slot: TxSlot, facts: &SnapshotFacts) -> TxCardView {
                     return card;
                 }
             }
-            // TX 観測がない HID 単体運用では、単一 RX 接続時のみ TX1 から
-            // 「手動登録」を申し込める（推測では確定しない）。
-            if facts.rx_manual_registration_available {
+            // TX 個体を観測していない受信機は、TX 個体を特定しないまま TX1 カードに
+            // 「この受信機の下ボタン」として表示する。許可の手順は無く、受信機が
+            // つながっていれば最初からこの扱いになる。
+            if let Some(scope) = TxId::receiver_scope(&receiver.instance_id) {
                 let mut card = base;
-                card.identity = IdentityBadge::Unknown {
-                    reason: "TX 個体の観測がないため未確認です。「手動登録」で接続中の単一 RX に手動登録できます（TX が 1 台だけ観測されたときは 14 文字シリアルで自動確認します）".to_string(),
-                };
-                card.can_reconfirm_register = true;
+                card.connected = true;
+                apply_verified_tx(&mut card, facts, &scope, IdentityBadge::ReceiverConsent);
                 return card;
             }
         }
@@ -1446,7 +1765,7 @@ fn build_tx_card(slot: TxSlot, facts: &SnapshotFacts) -> TxCardView {
         }
         None => {
             card.identity = IdentityBadge::Unknown {
-                reason: "帰属結果がありません".to_string(),
+                reason: tr!("帰属結果がありません", "No attribution result").to_string(),
             };
             card.can_toggle_mode = false;
             card.can_reconfirm_register = true;
@@ -1470,7 +1789,7 @@ fn apply_verified_tx(
         card.display_name = name.clone();
     }
     card.identity = identity;
-    // 受信機単位の許可では「下ボタンで Skydive を操作」のスイッチがモードになる。
+    // 受信機単位では「下ボタンで操作する」のスイッチがモードになる。
     card.mode = facts.config.effective_mode(tx_id);
     card.mode_label = tx_mode_label(card.mode).to_string();
     card.can_toggle_mode = true;
@@ -1495,15 +1814,15 @@ pub fn build_snapshot(facts: SnapshotFacts) -> DashboardSnapshot {
             kind: RxKind::from_instance_id(&receiver.instance_id),
             model_label: receiver.model.label().to_string(),
             connected: true,
-            connection_text: "接続中".to_string(),
+            connection_text: tr!("接続中", "Connected").to_string(),
             recognized_tx_count: 0,
             recognized_tx_text: String::new(),
         },
         None => ReceiverView {
             kind: RxKind::Unknown,
-            model_label: "未確認".to_string(),
+            model_label: tr!("未確認", "Unverified").to_string(),
             connected: false,
-            connection_text: "未接続".to_string(),
+            connection_text: tr!("未接続", "Not connected").to_string(),
             recognized_tx_count: 0,
             recognized_tx_text: String::new(),
         },
@@ -1517,7 +1836,10 @@ pub fn build_snapshot(facts: SnapshotFacts) -> DashboardSnapshot {
     let recognized_tx_count = tx_cards.iter().filter(|card| card.connected).count() as u8;
     let mut receiver_view = receiver_view;
     receiver_view.recognized_tx_count = recognized_tx_count;
-    receiver_view.recognized_tx_text = format!("認識TX数: {recognized_tx_count} / 2");
+    receiver_view.recognized_tx_text = trf!(
+        "認識TX数: {recognized_tx_count} / 2",
+        "Mics recognized: {recognized_tx_count} / 2"
+    );
 
     let audio_path = AudioPathBanner {
         status: facts
@@ -1563,7 +1885,7 @@ pub fn build_snapshot(facts: SnapshotFacts) -> DashboardSnapshot {
     let skydive_permission_required =
         facts.skydive.detail.uipi_blocked && !facts.skydive_helper.is_connected();
     let skydive_mic_active = facts.skydive.detail.capture.active();
-    let status = derive_bridge_status(&StatusFacts {
+    let mut status = derive_bridge_status(&StatusFacts {
         readiness: facts.control.readiness,
         skydive: facts.skydive.state,
         launch_shortcut_configured: launch_shortcut_configured(&facts.config),
@@ -1573,27 +1895,77 @@ pub fn build_snapshot(facts: SnapshotFacts) -> DashboardSnapshot {
         skydive_permission_required,
         skydive_mic_active,
     });
-    let consent_record = facts
-        .receiver
-        .as_ref()
-        .and_then(|receiver| facts.config.receiver_consent(&receiver.instance_id));
-    let consent_pending = facts.control.readiness == PressReadiness::ConsentPending;
-    let consent = ConsentView {
-        has_consent: consent_record.is_some(),
-        button_control: consent_record.is_some_and(|consent| consent.button_control),
-        pending: consent_pending,
-        pending_remaining_ms: facts.control.consent_pending_remaining_ms,
-        can_begin: facts.control.readiness == PressReadiness::NeedsConsent,
+    // マイクごとのカード（個体を観測している、またはこの 1 台を登録した）が出ている間は、
+    // 押下はマイクごとのスイッチで決まる。受信機のスイッチには切り替えるものがない。
+    let per_mic_cards = tx_cards
+        .iter()
+        .any(|card| card.connected && card.identity != IdentityBadge::ReceiverConsent);
+    let button_control = ButtonControlView {
+        available: facts.receiver.is_some()
+            && facts.control.readiness != PressReadiness::MultipleReceivers
+            && !per_mic_cards,
+        enabled: facts
+            .receiver
+            .as_ref()
+            .is_none_or(|receiver| facts.config.receiver_button_control(&receiver.instance_id)),
     };
+    // With the picker or Dot in play, the sentence under the headline says
+    // what the next press does in the chosen mode. Two things keep their own
+    // wording: the red "stop not confirmed" alert, and dry run (nothing is
+    // actually operated, whatever the button is set to).
+    if facts.selector.epoch.is_some()
+        && button_control.enabled
+        && facts.control.readiness == PressReadiness::Ready
+        && status.state != BridgeVisualState::StopUnconfirmedAlert
+    {
+        use smb_core::config::ButtonTarget;
+        use smb_core::status::NextPress;
+        let phase = facts.selector.phase;
+        let prospect = PressProspect {
+            stops_skydive: matches!(
+                status.next_press,
+                NextPress::StopListening | NextPress::StopTask
+            ),
+            dots_startable: facts.home.dots_window_present != Some(false),
+            mic_busy: skydive_mic_active == Some(true)
+                || facts.skydive.state == SkydiveState::Listening,
+        };
+        if phase.dots_active() {
+            // Dot is the thing in progress: say so instead of "ready".
+            status.headline_ja = phase.label().to_string();
+        } else if facts.config.selector.target == ButtonTarget::Dots && !facts.dry_run {
+            let (state, headline) = dots_only_headline(prospect);
+            status.state = state;
+            status.headline_ja = headline.to_string();
+            status.next_press = NextPress::Nothing;
+            status.attention = None;
+        }
+        // With the picker, a Skydive that needs the user (connect it, set
+        // its launch shortcut, its state cannot be read) keeps the sentence
+        // that says so: the picker's own sentence would hide what to do.
+        let skydive_asks = facts.config.selector.target == ButtonTarget::Both
+            && phase.is_resting()
+            && status.attention.is_some();
+        if phase.dots_active() || !(facts.dry_run || skydive_asks) {
+            if let Some(text) = selector_next_press(phase, &facts.config.selector, prospect) {
+                status.next_press_ja = text;
+            }
+        }
+    }
     let listening_limit = ListeningLimitView {
         max_minutes: facts.config.max_listening_minutes,
         remaining_ms: facts.control.listening_remaining_ms,
     };
 
     DashboardSnapshot {
+        home: facts.home,
+        selector: facts.selector,
+        selector_settings: facts.config.selector.clone(),
+        overlay: facts.config.overlay,
+        language: facts.config.language,
         status,
         last_feedback: facts.control.last_feedback.clone(),
-        consent,
+        button_control,
         listening_limit,
         master_enabled: facts.config.master_enabled,
         dry_run: facts.dry_run,
@@ -1615,6 +1987,7 @@ pub fn build_snapshot(facts: SnapshotFacts) -> DashboardSnapshot {
         now_ms: facts.now_ms,
         rx_count: usize::from(facts.receiver.is_some()),
         binding_revocations: 0,
+        refocus_seq: 0,
         press_seq: 0,
         press_tx: None,
     }
@@ -1632,6 +2005,8 @@ mod tests {
 
     fn base_facts() -> SnapshotFacts {
         SnapshotFacts {
+            home: HomeStatus::default(),
+            selector: SelectorView::default(),
             config: AppConfig::default(),
             dry_run: false,
             diagnostic_mode: DiagnosticMode::Normal,
@@ -1867,6 +2242,8 @@ mod tests {
         assert_eq!(snapshot.rx.kind, RxKind::Standard);
         assert_eq!(snapshot.rx.model_label, "DJI Mic Mini 2S");
         assert_eq!(snapshot.rx.recognized_tx_count, 1);
+        // マイクごとのカードが出ている間は、受信機のスイッチ（設定・トレイ）は使わない。
+        assert!(!snapshot.button_control.available);
         let card = &snapshot.tx_cards[0];
         assert_eq!(card.display_name, "弟のマイク");
         assert!(card.display_name_is_user_set);
@@ -1973,6 +2350,7 @@ mod tests {
             state_before: SkydiveState::IdleNotListening,
             dry_run: true,
             shortcut: None,
+            app_launch: None,
             result: TargetResult::Rejected("dry-run: would invoke".to_string()),
             timestamp_ms: 500,
         });
@@ -2134,13 +2512,14 @@ mod tests {
 
     const RX_HID_ID: &str = "hid:vid_2ca3:pid_4015:mi_03:col01";
 
-    fn consented_facts(button_control: bool) -> SnapshotFacts {
+    /// 受信機が 1 台つながっている状態。`button_control` が true なら何も保存されて
+    /// いない（最初からオン）、false ならユーザーがオフにした状態。
+    fn receiver_facts(button_control: bool) -> SnapshotFacts {
         let mut facts = base_facts();
         facts.config.master_enabled = true;
-        assert!(facts.config.grant_receiver_consent(RX_HID_ID, 1));
-        facts
-            .config
-            .set_receiver_button_control(RX_HID_ID, button_control);
+        if !button_control {
+            assert!(facts.config.set_receiver_button_control(RX_HID_ID, false));
+        }
         facts.receiver = Some(ReceiverFacts {
             instance_id: RX_HID_ID.to_string(),
             model: ReceiverModel::MicMini2S,
@@ -2154,8 +2533,11 @@ mod tests {
     }
 
     #[test]
-    fn receiver_consent_shows_as_the_tx1_card_with_the_switch_as_its_mode() {
-        let snapshot = build_snapshot(consented_facts(true));
+    fn a_connected_receiver_shows_as_the_tx1_card_with_the_switch_as_its_mode() {
+        // 許可の手順は無い。何も保存されていない受信機が、最初からオンで出る。
+        let facts = receiver_facts(true);
+        assert!(facts.config.receiver_consents.is_empty());
+        let snapshot = build_snapshot(facts);
         let card = &snapshot.tx_cards[0];
         assert!(card.connected);
         assert_eq!(card.identity, IdentityBadge::ReceiverConsent);
@@ -2165,26 +2547,41 @@ mod tests {
         assert_eq!(card.tx_id, TxId::receiver_scope(RX_HID_ID));
         // TX2 には割り当てない。TX 個体のプロファイルも作らない。
         assert!(!snapshot.tx_cards[1].connected);
-        assert!(snapshot.consent.has_consent);
-        assert!(snapshot.consent.button_control);
-        assert!(!snapshot.consent.can_begin);
+        assert_eq!(
+            snapshot.button_control,
+            ButtonControlView {
+                available: true,
+                enabled: true
+            }
+        );
 
-        let snapshot = build_snapshot(consented_facts(false));
+        // オフにしたことだけが残り、表示もオフになる。
+        let snapshot = build_snapshot(receiver_facts(false));
         assert_eq!(snapshot.tx_cards[0].mode, TxMode::Normal);
-        assert!(snapshot.consent.has_consent);
-        assert!(!snapshot.consent.button_control);
+        assert_eq!(
+            snapshot.button_control,
+            ButtonControlView {
+                available: true,
+                enabled: false
+            }
+        );
 
-        // 許可の記録がなければ、未許可として「押して許可」を始められる。
-        let mut facts = base_facts();
-        facts.receiver = Some(ReceiverFacts {
-            instance_id: RX_HID_ID.to_string(),
-            model: ReceiverModel::MicMini2S,
-        });
-        facts.control.readiness = PressReadiness::NeedsConsent;
-        let snapshot = build_snapshot(facts);
-        assert!(!snapshot.consent.has_consent);
-        assert!(snapshot.consent.can_begin);
+        // 受信機が無いときは切り替えられない。スイッチは既定のオンを示す。
+        let snapshot = build_snapshot(base_facts());
+        assert_eq!(
+            snapshot.button_control,
+            ButtonControlView {
+                available: false,
+                enabled: true
+            }
+        );
+        assert_eq!(snapshot.button_control, ButtonControlView::default());
         assert!(!snapshot.tx_cards[0].connected);
+
+        // 受信機が複数のときも切り替えられない（どの受信機か決められない）。
+        let mut facts = receiver_facts(true);
+        facts.control.readiness = PressReadiness::MultipleReceivers;
+        assert!(!build_snapshot(facts).button_control.available);
     }
 
     #[test]
@@ -2192,7 +2589,7 @@ mod tests {
         use smb_core::status::{BridgeVisualState, NextPress, NoActionReason};
 
         // 待機中（緑）: 押すと聞き取り開始。
-        let mut facts = consented_facts(true);
+        let mut facts = receiver_facts(true);
         facts.skydive.state = SkydiveState::IdleNotListening;
         let snapshot = build_snapshot(facts);
         assert_eq!(snapshot.status.state, BridgeVisualState::Ready);
@@ -2200,7 +2597,7 @@ mod tests {
         assert_eq!(snapshot.listening_limit.max_minutes, Some(10));
 
         // 聞き取り中（青）と残り時間。
-        let mut facts = consented_facts(true);
+        let mut facts = receiver_facts(true);
         facts.skydive.state = SkydiveState::Listening;
         facts.control.listening_remaining_ms = Some(123_000);
         let snapshot = build_snapshot(facts);
@@ -2208,7 +2605,7 @@ mod tests {
         assert_eq!(snapshot.listening_limit.remaining_ms, Some(123_000));
 
         // 停止未確認（赤）は他のどの状態よりも優先する。
-        let mut facts = consented_facts(true);
+        let mut facts = receiver_facts(true);
         facts.skydive.state = SkydiveState::Listening;
         facts.control.stop_unconfirmed = true;
         let snapshot = build_snapshot(facts);
@@ -2218,13 +2615,13 @@ mod tests {
         );
 
         // Skydive が未起動で起動ショートカット未設定なら緑にしない。
-        let mut facts = consented_facts(true);
+        let mut facts = receiver_facts(true);
         facts.config.skydive_launch_shortcut = None;
         facts.skydive.state = SkydiveState::NotRunning;
         let snapshot = build_snapshot(facts);
         assert_ne!(snapshot.status.state, BridgeVisualState::Ready);
         assert_eq!(snapshot.status.next_press, NextPress::Nothing);
-        let mut facts = consented_facts(true);
+        let mut facts = receiver_facts(true);
         facts.skydive.state = SkydiveState::NotRunning;
         facts.config.skydive_launch_shortcut = Some("Ctrl+Alt+S".to_string());
         let snapshot = build_snapshot(facts);
@@ -2234,7 +2631,7 @@ mod tests {
         );
 
         // 何もしなかった押下の理由は平易な日本語でそのまま届く。
-        let mut facts = consented_facts(true);
+        let mut facts = receiver_facts(true);
         facts.control.last_feedback = Some(PressFeedback::nothing_done(
             NoActionReason::TargetStateUnknown,
         ));
@@ -2242,14 +2639,10 @@ mod tests {
         let feedback = snapshot.last_feedback.expect("feedback");
         assert!(feedback.message_ja.contains("何もしませんでした"));
 
-        // 許可待ち。
-        let mut facts = base_facts();
-        facts.control.readiness = PressReadiness::ConsentPending;
-        facts.control.consent_pending_remaining_ms = Some(42_000);
-        let snapshot = build_snapshot(facts);
-        assert!(snapshot.consent.pending);
-        assert_eq!(snapshot.consent.pending_remaining_ms, Some(42_000));
-        assert_eq!(snapshot.status.next_press, NextPress::GrantConsent);
+        // オフにしている間は、押しても何も起きないと伝える。
+        let snapshot = build_snapshot(receiver_facts(false));
+        assert_eq!(snapshot.status.state, BridgeVisualState::Inactive);
+        assert_eq!(snapshot.status.next_press, NextPress::Nothing);
 
         let text = build_snapshot(base_facts()).summary_lines().join("\n");
         assert!(text.contains("いま下ボタンを押すと"));
@@ -2319,7 +2712,7 @@ mod tests {
             "検出方法 WinUSB パッシブ Bulk",
             "起動ショートカット:",
             "二連続押下判定窓: 350 ms",
-            "1回押しで起動と開始（タスク実行中→停止）: ON",
+            "作業中の1回押しで停止: ON",
             VOLUME_UP_SUPPRESSION_LINE,
             "自動起動: OFF",
             "機能確認",
@@ -2362,20 +2755,358 @@ mod tests {
     }
 
     #[test]
-    fn zero_driver_manual_registration_candidate_is_offered_only_to_tx1() {
+    fn a_receiver_without_a_registration_is_the_receiver_card_and_offers_none() {
+        // TX を観測していない受信機は、登録を申し込む前から受信機単位で使える。
+        // そのため TX1 に「手動登録」の申し込みは出ない。
         let mut facts = base_facts();
         facts.receiver = Some(connected_receiver());
         facts.rx_manual_registration_available = true;
 
         let snapshot = build_snapshot(facts);
-        assert!(snapshot.tx_cards[0].can_reconfirm_register);
-        assert!(matches!(
+        assert_eq!(
             snapshot.tx_cards[0].identity,
-            IdentityBadge::Unknown { .. }
-        ));
-        assert!(!snapshot.tx_cards[0].connected);
-        assert!(!snapshot.tx_cards[0].can_toggle_mode);
+            IdentityBadge::ReceiverConsent
+        );
+        assert!(snapshot.tx_cards[0].connected);
+        assert!(!snapshot.tx_cards[0].can_reconfirm_register);
         assert!(!snapshot.tx_cards[1].can_reconfirm_register);
+        assert!(!snapshot.tx_cards[1].connected);
         assert!(snapshot.rx_manual_registration_available);
+        // 受信機単位のときは、受信機のスイッチ（設定・トレイ）で切り替えられる。
+        assert!(snapshot.button_control.available);
+        assert!(snapshot.button_control.enabled);
+    }
+
+    fn prospect(dots: bool) -> PressProspect {
+        PressProspect {
+            stops_skydive: false,
+            dots_startable: dots,
+            mic_busy: false,
+        }
+    }
+
+    fn settings_for(target: smb_core::config::ButtonTarget) -> smb_core::config::SelectorSettings {
+        smb_core::config::SelectorSettings {
+            target,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_home_sentence_says_what_a_press_does_for_each_button_target() {
+        use crate::selector::SelectorPhase;
+        use smb_core::config::ButtonTarget;
+        let idle = SelectorPhase::Idle;
+        let say = |target, prospect| selector_next_press(idle, &settings_for(target), prospect);
+        let busy = PressProspect {
+            mic_busy: true,
+            ..prospect(true)
+        };
+        let stops = PressProspect {
+            stops_skydive: true,
+            ..prospect(true)
+        };
+
+        // The picker.
+        assert_eq!(
+            say(ButtonTarget::Both, prospect(true)).unwrap(),
+            "下ボタンを押すと、Skydive と Dot から選べます"
+        );
+        // It opens without ChatGPT too (Skydive can still be chosen).
+        assert_eq!(
+            say(ButtonTarget::Both, prospect(false)),
+            say(ButtonTarget::Both, prospect(true))
+        );
+        // A press that goes to Skydive (it stops it, or Skydive holds the
+        // microphone) keeps the Skydive sentence.
+        assert_eq!(say(ButtonTarget::Both, busy), None);
+        assert_eq!(say(ButtonTarget::Both, stops), None);
+
+        // Skydive only: always the Skydive sentence.
+        for prospect in [prospect(true), prospect(false), busy, stops] {
+            assert_eq!(say(ButtonTarget::Skydive, prospect), None);
+        }
+
+        // Dot only: Skydive is never operated, so even "stops" does not apply.
+        assert_eq!(
+            say(ButtonTarget::Dots, prospect(true)).unwrap(),
+            "下ボタンを押すと Dot の音声入力を始めます"
+        );
+        assert_eq!(
+            say(ButtonTarget::Dots, stops),
+            say(ButtonTarget::Dots, prospect(true))
+        );
+        assert!(say(ButtonTarget::Dots, prospect(false))
+            .unwrap()
+            .starts_with("ChatGPT アプリを開くと"));
+        assert!(say(ButtonTarget::Dots, busy)
+            .unwrap()
+            .contains("Dot を始めません"));
+    }
+
+    #[test]
+    fn the_home_sentence_follows_the_picker_and_dots_in_both_languages() {
+        use crate::selector::{Notice, SelectorPhase};
+        use smb_core::config::{ButtonTarget, SelectorOrder};
+        use smb_core::i18n::{with_language, Language};
+        let listening = |submit| SelectorPhase::DotsListening {
+            started_ms: 0,
+            expires_ms: 1,
+            delay_ms: 0,
+            submit,
+            undo_ms: 0,
+        };
+        let picker = |preview| SelectorPhase::Selecting {
+            started_ms: 0,
+            beat_ms: 900,
+            order: SelectorOrder::SkydiveFirst,
+            preview,
+        };
+        let phases = [
+            SelectorPhase::Idle,
+            SelectorPhase::Notice {
+                until_ms: 1,
+                notice: Notice::MicBusy,
+            },
+            picker(false),
+            SelectorPhase::DotsStarting {
+                started_ms: 0,
+                due_ms: 1,
+                timeout_ms: 2,
+                undo: true,
+            },
+            SelectorPhase::DotsStarting {
+                started_ms: 0,
+                due_ms: 1,
+                timeout_ms: 2,
+                undo: false,
+            },
+            listening(true),
+            listening(false),
+            SelectorPhase::DotsCancelling {
+                due_ms: 1,
+                timeout_ms: 2,
+            },
+            SelectorPhase::DotsPending {
+                due_ms: 1,
+                timeout_ms: 2,
+            },
+        ];
+        let busy = PressProspect {
+            mic_busy: true,
+            ..prospect(true)
+        };
+        for target in [ButtonTarget::Both, ButtonTarget::Dots] {
+            let settings = settings_for(target);
+            for phase in phases {
+                for prospect in [prospect(true), prospect(false), busy] {
+                    if target == ButtonTarget::Both && phase.is_resting() && prospect.mic_busy {
+                        // The press goes to Skydive: its own sentence.
+                        assert_eq!(selector_next_press(phase, &settings, prospect), None);
+                        continue;
+                    }
+                    let ja = selector_next_press(phase, &settings, prospect).unwrap();
+                    let en = with_language(Language::En, || {
+                        selector_next_press(phase, &settings, prospect).unwrap()
+                    });
+                    assert!(
+                        ja.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)),
+                        "{ja}"
+                    );
+                    assert!(en.is_ascii(), "{phase:?}: {en}");
+                }
+            }
+        }
+        // A Dot session reads the same whatever the button controls.
+        for phase in &phases[3..] {
+            assert_eq!(
+                selector_next_press(*phase, &settings_for(ButtonTarget::Skydive), prospect(true)),
+                selector_next_press(*phase, &settings_for(ButtonTarget::Both), prospect(true)),
+            );
+        }
+        // The settings preview does not change what the home screen says.
+        assert_eq!(
+            selector_next_press(
+                picker(true),
+                &settings_for(ButtonTarget::Both),
+                prospect(true)
+            ),
+            None
+        );
+    }
+
+    /// A consented, ready receiver with the selector running and Skydive idle.
+    fn selector_facts(target: smb_core::config::ButtonTarget) -> SnapshotFacts {
+        let mut facts = receiver_facts(true);
+        facts.config.selector.target = target;
+        facts.selector.epoch = Some(std::time::Instant::now());
+        facts.home.dots_window_present = Some(true);
+        facts.skydive = smb_skydive::evaluate_snapshot(&smb_skydive::uia::fixtures::idle());
+        facts
+    }
+
+    #[test]
+    fn the_home_status_matches_what_the_button_controls() {
+        use smb_core::config::ButtonTarget;
+        use smb_core::status::NextPress;
+
+        let both = build_snapshot(selector_facts(ButtonTarget::Both));
+        assert_eq!(both.status.state, BridgeVisualState::Ready);
+        assert_eq!(
+            both.status.next_press_ja,
+            "下ボタンを押すと、Skydive と Dot から選べます"
+        );
+
+        let skydive = build_snapshot(selector_facts(ButtonTarget::Skydive));
+        assert_eq!(skydive.status.state, BridgeVisualState::Ready);
+        assert_eq!(skydive.status.next_press, NextPress::StartListening);
+        assert_eq!(
+            skydive.status.next_press_ja,
+            "下ボタンを押すと Skydive に話しかけられます"
+        );
+
+        let dots = build_snapshot(selector_facts(ButtonTarget::Dots));
+        assert_eq!(dots.status.state, BridgeVisualState::Ready);
+        assert_eq!(dots.status.headline_ja, "準備 OK");
+        assert_eq!(
+            dots.status.next_press_ja,
+            "下ボタンを押すと Dot の音声入力を始めます"
+        );
+        assert_eq!(dots.status.next_press, NextPress::Nothing);
+    }
+
+    #[test]
+    fn dots_only_does_not_ask_for_anything_skydive_needs() {
+        use smb_core::config::ButtonTarget;
+        use smb_core::status::Attention;
+
+        // Skydive is not on screen and no launch shortcut is set. With the
+        // picker or Skydive only, that needs attention…
+        let without_skydive = |target| {
+            let mut facts = selector_facts(target);
+            facts.skydive = not_running_report();
+            facts.config.skydive_launch_shortcut = None;
+            build_snapshot(facts)
+        };
+        for target in [ButtonTarget::Both, ButtonTarget::Skydive] {
+            let snapshot = without_skydive(target);
+            assert_eq!(snapshot.status.state, BridgeVisualState::NeedsAttention);
+            assert_eq!(
+                snapshot.status.attention,
+                Some(Attention::ConfigureLaunchShortcut)
+            );
+        }
+        // …but Dot only is simply ready.
+        let snapshot = without_skydive(ButtonTarget::Dots);
+        assert_eq!(snapshot.status.state, BridgeVisualState::Ready);
+        assert_eq!(snapshot.status.attention, None);
+        assert_eq!(snapshot.status.headline_ja, "準備 OK");
+
+        // Without the ChatGPT window, the one thing to do is to open it.
+        let mut facts = selector_facts(ButtonTarget::Dots);
+        facts.home.dots_window_present = Some(false);
+        let snapshot = build_snapshot(facts);
+        assert_eq!(snapshot.status.state, BridgeVisualState::NeedsAttention);
+        assert_eq!(snapshot.status.headline_ja, "ChatGPT が開いていません");
+        assert_eq!(snapshot.status.attention, None);
+        assert!(snapshot
+            .status
+            .next_press_ja
+            .starts_with("ChatGPT アプリを開くと"));
+
+        // While Skydive listens, a press starts nothing and stops nothing.
+        let mut facts = selector_facts(ButtonTarget::Dots);
+        facts.skydive = smb_skydive::evaluate_snapshot(&smb_skydive::uia::fixtures::listening());
+        let snapshot = build_snapshot(facts);
+        assert_eq!(snapshot.status.state, BridgeVisualState::Inactive);
+        assert_eq!(
+            snapshot.status.headline_ja,
+            "Skydive がマイクを使っています"
+        );
+        assert!(snapshot.status.next_press_ja.contains("Dot を始めません"));
+    }
+
+    #[test]
+    fn with_the_picker_a_skydive_that_needs_the_user_keeps_its_own_guidance() {
+        use smb_core::config::ButtonTarget;
+        use smb_core::status::Attention;
+        use smb_core::target::SkydiveState;
+        use smb_skydive::uia::fixtures;
+        use smb_skydive::CaptureState;
+        type Arrange = fn(&mut SnapshotFacts);
+        let cases: [(Attention, Arrange); 3] = [
+            // Not on screen and no launch shortcut to bring it up.
+            (Attention::ConfigureLaunchShortcut, |facts| {
+                facts.config.skydive_launch_shortcut = None;
+                facts.skydive =
+                    smb_skydive::evaluate_snapshot(&smb_skydive::UiSnapshot::not_running());
+            }),
+            // Windows hides Skydive until the helper is connected.
+            (Attention::AllowSkydiveControl, |facts| {
+                facts.skydive = smb_skydive::evaluate_snapshot(&fixtures::blocked_by_integrity(
+                    false,
+                    CaptureState::Inactive,
+                ));
+            }),
+            // Its state cannot be read.
+            (Attention::SkydiveStateUnknown, |facts| {
+                facts.skydive.state = SkydiveState::Unknown;
+            }),
+        ];
+        for (attention, arrange) in cases {
+            for language in [smb_core::i18n::Language::Ja, smb_core::i18n::Language::En] {
+                smb_core::i18n::with_language(language, || {
+                    let status = |target| {
+                        let mut facts = selector_facts(target);
+                        arrange(&mut facts);
+                        build_snapshot(facts).status
+                    };
+                    let alone = status(ButtonTarget::Skydive);
+                    let picker = status(ButtonTarget::Both);
+                    assert_eq!(alone.attention, Some(attention));
+                    // The whole status is the one of the button set to
+                    // Skydive only: what is wrong, and what to do about it.
+                    assert_eq!(picker, alone, "{attention:?}");
+                    assert!(
+                        !picker.next_press_ja.contains("Dot"),
+                        "{attention:?}: {}",
+                        picker.next_press_ja
+                    );
+                });
+            }
+        }
+        // Nothing to ask of the user: the picker is offered as before.
+        let ready = build_snapshot(selector_facts(ButtonTarget::Both)).status;
+        assert_eq!(ready.attention, None);
+        assert_eq!(
+            ready.next_press_ja,
+            "下ボタンを押すと、Skydive と Dot から選べます"
+        );
+    }
+
+    #[test]
+    fn the_stop_alert_and_dry_run_keep_their_own_wording_in_every_mode() {
+        use smb_core::config::ButtonTarget;
+        for target in [
+            ButtonTarget::Both,
+            ButtonTarget::Skydive,
+            ButtonTarget::Dots,
+        ] {
+            let mut facts = selector_facts(target);
+            facts.control.stop_unconfirmed = true;
+            let alert = build_snapshot(facts);
+            assert_eq!(alert.status.state, BridgeVisualState::StopUnconfirmedAlert);
+            assert!(
+                alert.status.next_press_ja.contains("Skydive の画面で"),
+                "{target:?}: {}",
+                alert.status.next_press_ja
+            );
+
+            let mut facts = selector_facts(target);
+            facts.dry_run = true;
+            let dry = build_snapshot(facts);
+            assert_eq!(dry.status.headline_ja, "お試しモードです", "{target:?}");
+            assert!(dry.status.next_press_ja.contains("記録だけ"), "{target:?}");
+        }
     }
 }

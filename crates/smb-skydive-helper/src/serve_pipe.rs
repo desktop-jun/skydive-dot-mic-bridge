@@ -1,6 +1,6 @@
 //! `serve-pipe`: the elevated side of the safe named-pipe link.
 //!
-//! The helper connects to the single-instance pipe created by `smb-app.exe`,
+//! The helper connects to the single-instance pipe created by `skydive-dot-mic-bridge.exe`,
 //! verifies that the pipe server is its parent process and runs as the same
 //! user, proves the one-use token in the first line, watches the parent
 //! process handle and then serves only the four verbs `ping`, `snapshot`,

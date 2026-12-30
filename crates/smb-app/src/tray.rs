@@ -21,10 +21,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::icon::TrayIcons;
-use crate::locale::Language;
 use crate::model::DashboardSnapshot;
 use crate::shell_state::TrayVisual;
 use crate::APP_TITLE;
+use smb_core::tr;
 
 /// トレイアイコンのコールバックメッセージ（`WM_APP + 1`）.
 pub const WM_TRAYICON: u32 = 0x8000 + 1;
@@ -45,7 +45,7 @@ const CMD_DISMISS_WARNING: usize = 7;
 pub enum TrayAction {
     /// ダッシュボードウィンドウを表示する.
     OpenDashboard,
-    /// 許可済みの受信機の「下ボタンで Skydive を操作」を指定の状態にする
+    /// 接続中の受信機の「下ボタンで操作する」を指定の状態にする
     /// （画面中央のスイッチと同じもの）.
     SetButtonControl(bool),
     /// Dry-Run モードを切り替える.
@@ -179,8 +179,8 @@ impl TrayIcon {
         }
         let mut data = self.data();
         data.uFlags = NIF_INFO;
-        copy_wide(&mut data.szInfoTitle, &Language::current().message(title));
-        copy_wide(&mut data.szInfo, &Language::current().message(body));
+        copy_wide(&mut data.szInfoTitle, title);
+        copy_wide(&mut data.szInfo, body);
         data.dwInfoFlags = NOTIFY_ICON_INFOTIP_FLAGS(NIIF_WARNING.0);
         // SAFETY: 有効な NOTIFYICONDATAW を渡している。
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
@@ -193,10 +193,10 @@ fn has_stop_warning(snapshot: &DashboardSnapshot) -> bool {
         || snapshot.guard_warning.is_some()
 }
 
-/// トレイメニューに「下ボタンで Skydive を操作」を出すか（許可済みで、許可の
-/// 手順の途中でないとき）。
+/// トレイメニューに「下ボタンで操作する」を出すか（受信機が 1 台だけつながって
+/// いて、切り替えられるとき）。
 fn button_control_item(snapshot: &DashboardSnapshot) -> bool {
-    snapshot.consent.has_consent && !snapshot.consent.pending
+    snapshot.button_control.available
 }
 
 /// 右クリックメニューを表示し、選択された操作を返す（キャンセル時は `None`）.
@@ -207,37 +207,50 @@ pub fn show_menu(hwnd: HWND, snapshot: &DashboardSnapshot) -> Option<TrayAction>
     // SAFETY: メニュー生成と表示のみで、Win32 の API 契約を満たしている。
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        append_item(menu, CMD_OPEN, "ダッシュボードを開く", false);
+        append_item(menu, CMD_OPEN, tr!("画面を開く", "Open"), false);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if has_stop_warning(snapshot) {
             append_item(
                 menu,
                 CMD_DISMISS_WARNING,
-                "聞き取り停止の警告を確認済みにする",
+                tr!("聞き取り停止の警告を確認済みにする", "Dismiss the warning"),
                 false,
             );
         }
-        // 操作の ON/OFF は画面中央と同じ 1 つのスイッチ。受信機を許可するまでは
-        // 切り替えるものがないので出さない（許可は実際の下ボタン押下でしか作れない）。
+        // 操作の ON/OFF は設定タブと同じ 1 つのスイッチ。受信機ごとの設定なので、
+        // 受信機がつながっていないときは切り替えるものがなく、出さない。
         if button_control_item(snapshot) {
             append_item(
                 menu,
                 CMD_TOGGLE_BUTTON_CONTROL,
-                "下ボタンで Skydive を操作",
-                snapshot.consent.button_control,
+                tr!("下ボタンで操作する", "Use the lower button"),
+                snapshot.button_control.enabled,
             );
         }
         append_item(
             menu,
             CMD_TOGGLE_DRY_RUN,
-            "Dry-Run（読取・意図ログのみ。実操作なし）",
+            tr!("Dry-Run（お試しモード）", "Dry run (test mode)"),
             snapshot.dry_run,
         );
-        append_item(menu, CMD_TOGGLE_DIAGNOSTIC_MODE, "診断・ログを開く", false);
+        append_item(
+            menu,
+            CMD_TOGGLE_DIAGNOSTIC_MODE,
+            tr!("診断を開く", "Open Diagnostics"),
+            false,
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, CMD_EXPORT_DIAGNOSTICS, "匿名診断レポート保存", false);
+        append_item(
+            menu,
+            CMD_EXPORT_DIAGNOSTICS,
+            tr!(
+                "匿名診断レポートを保存",
+                "Save anonymized diagnostic report"
+            ),
+            false,
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, CMD_EXIT, "終了", false);
+        append_item(menu, CMD_EXIT, tr!("安全終了", "Quit"), false);
 
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
@@ -254,7 +267,7 @@ pub fn show_menu(hwnd: HWND, snapshot: &DashboardSnapshot) -> Option<TrayAction>
         match chosen {
             CMD_OPEN => Some(TrayAction::OpenDashboard),
             CMD_TOGGLE_BUTTON_CONTROL => Some(TrayAction::SetButtonControl(
-                !snapshot.consent.button_control,
+                !snapshot.button_control.enabled,
             )),
             CMD_TOGGLE_DRY_RUN => Some(TrayAction::ToggleDryRun),
             CMD_TOGGLE_DIAGNOSTIC_MODE => Some(TrayAction::ToggleDiagnosticMode),
@@ -287,7 +300,7 @@ unsafe fn append_item(
     label: &str,
     checked: bool,
 ) {
-    let text = wide(Language::current().label(label));
+    let text = wide(label);
     let flags = if checked {
         MENU_ITEM_FLAGS(MF_STRING.0 | MF_CHECKED.0)
     } else {

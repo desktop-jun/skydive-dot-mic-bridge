@@ -1,4 +1,4 @@
-//! Skydive Mic Bridge の Windows 11 軽量トレイ常駐アプリ.
+//! Skydive + Dot Mic Bridge の Windows 11 軽量トレイ常駐アプリ.
 //!
 //! 本体は Rust + ネイティブ Win32、画面は Windows 標準の WebView2 へ埋め込みの
 //! HTML を表示する（Node / Electron は使わず、ページは外部の何も読み込まない。
@@ -9,16 +9,21 @@
 
 pub mod autostart;
 pub mod bridge;
-mod locale;
+pub(crate) mod dots;
 pub mod model;
 pub mod runtime;
+pub mod selector;
 pub mod shell_state;
 pub mod storage;
 #[cfg(windows)]
 pub mod wiring;
 
 #[cfg(windows)]
+mod artwork;
+#[cfg(windows)]
 mod icon;
+#[cfg(windows)]
+mod overlay;
 #[cfg(windows)]
 pub mod tray;
 #[cfg(windows)]
@@ -28,12 +33,7 @@ pub mod ui;
 pub mod volume_hook;
 
 /// アプリの表示名.
-pub const APP_TITLE: &str = "Skydive Mic Bridge";
+pub const APP_TITLE: &str = "Skydive + Dot Mic Bridge";
 
 /// バージョン文字列（Cargo.toml の version）.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Translate an application message for the current Windows display language.
-pub fn display_message(source: &str) -> String {
-    locale::Language::current().message(source)
-}

@@ -3,7 +3,7 @@ name = "smb-skydive-helper"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Single-shot, on-demand helper that reads the Skydive UI and invokes at most one action (Skydive Mic Bridge)"
+description = "Single-shot, on-demand helper that reads the Skydive UI and invokes at most one action (Skydive + Dot Mic Bridge)"
 
 [lib]
 name = "smb_skydive_helper"

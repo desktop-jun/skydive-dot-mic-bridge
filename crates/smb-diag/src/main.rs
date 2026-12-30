@@ -1,4 +1,4 @@
-//! `smb-diag` — read-only diagnostics for the Skydive Mic Bridge.
+//! `smb-diag` — read-only diagnostics for the Skydive + Dot Mic Bridge.
 //!
 //! This binary never writes to the DJI receiver, never changes Windows
 //! drivers or audio settings, and never performs firmware operations. It only
@@ -19,7 +19,7 @@ use smb_core::SafetyContract;
     name = "smb-diag",
     version,
     about = "Read-only diagnostics for the DJI Wireless Mic Rx and Skydive",
-    long_about = "smb-diag is a strictly read-only diagnostic CLI for the Skydive Mic Bridge.\nIt never sends commands to the DJI device, never changes drivers or audio settings,\nand never performs firmware operations."
+    long_about = "smb-diag is a strictly read-only diagnostic CLI for the Skydive + Dot Mic Bridge.\nIt never sends commands to the DJI device, never changes drivers or audio settings,\nand never performs firmware operations."
 )]
 struct Cli {
     #[command(subcommand)]

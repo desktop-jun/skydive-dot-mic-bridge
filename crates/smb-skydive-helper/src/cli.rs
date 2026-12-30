@@ -139,7 +139,7 @@ pub fn usage() -> &'static str {
 /// Full help text printed by `--help`.
 pub fn help_text() -> String {
     format!(
-        "smb-skydive-helper {VERSION} - single-shot helper for Skydive Mic Bridge\n\
+        "smb-skydive-helper {VERSION} - single-shot helper for Skydive + Dot Mic Bridge\n\
 \n\
 USAGE:\n\
     smb-skydive-helper snapshot [--json]\n\
@@ -161,7 +161,7 @@ COMMANDS:\n\
                       SettlePolicy::production(). --expect defaults to listening.\n\
     --self-check      Non-elevated self-diagnosis through a fake UI backend. Never touches\n\
                       the real Skydive window and never sends an Invoke to it.\n\
-    serve-pipe        Internal: connects to the named pipe created by Skydive Mic Bridge\n\
+    serve-pipe        Internal: connects to the named pipe created by Skydive + Dot Mic Bridge\n\
                       (same user, same parent process, one-use token), watches the parent\n\
                       process and serves only ping / snapshot / invoke / shutdown. Started\n\
                       elevated by the app; not for manual use.\n\
@@ -209,7 +209,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
 }
 
 /// Prefix of the pipe name; must match `smb_skydive::helper_ipc::PIPE_PREFIX`.
-const PIPE_PREFIX: &str = r"\\.\pipe\smb-skydive-helper-";
+const PIPE_PREFIX: &str = r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-";
 
 fn parse_serve_pipe<'a>(mut rest: impl Iterator<Item = &'a str>) -> Result<Command, CliError> {
     let mut pipe: Option<String> = None;
@@ -401,7 +401,8 @@ mod tests {
         items.iter().map(|item| (*item).to_string()).collect()
     }
 
-    const GOOD_PIPE: &str = r"\\.\pipe\smb-skydive-helper-0123456789abcdef0123456789abcdef";
+    const GOOD_PIPE: &str =
+        r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-0123456789abcdef0123456789abcdef";
     const GOOD_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     #[test]

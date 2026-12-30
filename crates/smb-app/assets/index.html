@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>Skydive Mic Bridge</title>
+<title>Skydive + Dot Mic Bridge</title>
 <style>
 /*__STYLE__*/
 </style>
@@ -13,25 +13,21 @@
 <body>
 <div class="app">
 <header class="toolbar">
-  <div class="brand" title="Skydive Mic Bridge">
+  <div class="brand" title="Skydive + Dot Mic Bridge">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
   </div>
-  <nav class="segmented" aria-label="画面の切り替え" data-i18n-aria="navigation">
-    <button type="button" data-tab="dashboard" aria-current="page" data-i18n="home">ホーム</button>
-    <button type="button" data-tab="settings" data-i18n="settings">設定</button>
-    <button type="button" data-tab="diagnostics" data-i18n="diagnostics">診断</button>
+  <nav class="segmented" data-i18n-label="nav">
+    <button type="button" data-tab="dashboard" aria-current="page" data-i18n="tab.home"></button>
+    <button type="button" data-tab="settings" data-i18n="tab.settings"></button>
+    <button type="button" data-tab="diagnostics" data-i18n="tab.diagnostics"></button>
   </nav>
-  <div class="status">
-    <span id="audio" class="badge" hidden></span>
-    <span id="rx" class="badge dot"></span>
-  </div>
 </header>
 
 <main id="main">
-  <section id="tab-dashboard" class="tab" aria-label="ホーム" data-i18n-aria="home">
+  <section id="tab-dashboard" class="tab home" data-fit="0" data-i18n-label="tab.home">
     <div id="guard" class="banner" role="alert" hidden>
       <span id="guard-text"></span>
-      <button type="button" class="btn" id="guard-dismiss" data-i18n="dismiss">確認した</button>
+      <button type="button" class="btn" id="guard-dismiss" data-i18n="dismiss"></button>
     </div>
 
     <article class="hero" id="hero">
@@ -40,162 +36,233 @@
         <i class="state-dot"></i>
       </div>
       <div class="hero-text" role="status">
-        <p class="hero-title"><span id="headline" data-i18n="loading">読み込み中…</span><button type="button" class="help" id="status-help" aria-label="この状態の説明" data-i18n-aria="statusHelp" hidden>?</button></p>
+        <p class="hero-title"><span id="headline" data-i18n="loading"></span><button type="button" class="help" id="status-help" data-i18n-label="hero.help" hidden>?</button></p>
         <p class="hero-sub" id="next-press"></p>
       </div>
       <div class="hero-side">
         <span class="limit" id="limit" hidden></span>
-        <button type="button" class="btn primary" id="hero-enable-helper" hidden data-i18n="connect">Skydive に接続…</button>
-        <button type="button" class="btn primary" id="hero-begin" hidden data-i18n="authorize">許可を始める…</button>
-        <button type="button" class="btn primary" id="hero-shortcut" hidden data-i18n="setShortcut">ショートカットを設定…</button>
-        <button type="button" class="btn" id="hero-dismiss" hidden data-i18n="dismiss">確認した</button>
+        <button type="button" class="btn primary" id="hero-enable-helper" hidden></button>
+        <button type="button" class="btn primary" id="hero-shortcut" data-i18n="shortcut.set" hidden></button>
+        <button type="button" class="btn primary" id="hero-resume" data-i18n="control.resume" hidden></button>
+        <button type="button" class="btn" id="hero-dismiss" data-i18n="dismiss" hidden></button>
       </div>
       <div class="hero-feedback" role="status">
-        <p class="feedback" id="feedback" hidden><span class="feedback-tag" data-i18n="lastPress">最後に押したとき</span><span id="feedback-text"></span></p>
+        <p class="feedback" id="feedback" hidden><span class="feedback-tag" data-i18n="feedback.tag"></span><span id="feedback-text"></span></p>
       </div>
     </article>
 
-    <h2 class="group-label" id="skydive-title">Skydive</h2>
-    <div class="group" role="group" aria-labelledby="skydive-title">
+    <div class="group">
       <div class="row">
-        <span class="row-label" data-i18n="connection">接続<button type="button" class="help" id="sky-helper-detail" aria-label="Skydive との接続 の説明" data-i18n-aria="connectionHelp">?</button></span>
-        <span class="row-value">
-          <span id="sky-helper" class="badge dot"></span>
-          <button type="button" id="enable-helper" class="btn" hidden data-i18n="connect">Skydive に接続…</button>
-          <button type="button" id="disable-helper" class="btn" hidden data-i18n="disconnect">切断</button>
-        </span>
+        <span class="row-label"><span data-i18n="row.rx"></span><button type="button" class="help" data-i18n-about="row.rx" data-i18n-help="row.rx.help">?</button></span>
+        <span class="row-value"><span id="rx" class="badge dot" role="status"></span></span>
       </div>
       <div class="row">
-        <span class="row-label" data-i18n="status">状態<button type="button" class="help" id="sky-last" aria-label="Skydive の状態 の説明" data-i18n-aria="skydiveStatusHelp" hidden>?</button></span>
+        <span class="row-label" data-i18n="row.capture"></span>
+        <span class="row-value"><span id="rx-capture" class="badge dot" role="status"></span></span>
+      </div>
+      <div class="row" id="sky-row">
+        <span class="row-label">Skydive<button type="button" class="help" id="sky-detail" data-i18n-about="row.skydive">?</button></span>
         <span class="row-value">
-          <span id="sky-state" class="badge dot"></span>
-          <button type="button" id="stop-task" class="btn" hidden data-i18n="stop">停止</button>
+          <span id="sky-helper" class="badge dot" role="status"></span>
+          <span id="sky-state" class="badge dot" role="status"></span>
+          <button type="button" id="stop-task" class="btn stop" hidden><i aria-hidden="true"></i><span data-i18n="stop"></span></button>
+          <button type="button" id="enable-helper" class="btn" hidden></button>
+          <button type="button" id="disable-helper" class="btn" data-i18n="disconnect" hidden></button>
         </span>
       </div>
-      <div class="row">
-        <span class="row-label" data-i18n="micUsage">マイクの使用<button type="button" class="help" aria-label="マイクの使用 の説明" data-i18n-aria="micUsageHelp" data-help="いま Skydive がマイクを使っているかどうかです。Windows の音声の記録から読み取って表示するだけで、音声の設定は変更しません。" data-i18n-help="micUsageTip">?</button></span>
-        <span class="row-value"><span id="sky-mic" class="badge"></span></span>
+      <div class="row" id="dots-row">
+        <span class="row-label">Dot<button type="button" class="help" data-i18n-about="row.dots" data-i18n-help="row.dots.help">?</button></span>
+        <span class="row-value"><span id="dots-state" class="badge dot" role="status"></span></span>
       </div>
     </div>
 
-    <section id="consent" hidden>
-      <h2 class="group-label" data-i18n="lowerButton">マイクの下ボタン</h2>
-      <div class="group">
-        <label class="row" id="consent-on" hidden>
-          <span class="row-label"><span id="control-name" data-i18n="control">下ボタンで Skydive を操作</span><button type="button" class="help" aria-label="下ボタンで Skydive を操作 の説明" data-i18n-aria="controlHelp" data-help="オンの間、マイクの下ボタンを1回押すと、Skydive の聞き取りを始めたり止めたりします。&#10;オフにすると、下ボタンを押しても何も起きません。どちらでも、マイクは普通のマイクとして使えます。" data-i18n-help="controlTip">?</button></span>
-          <input id="control" type="checkbox" role="switch" class="switch" aria-labelledby="control-name">
-        </label>
-        <div class="row">
-          <span class="row-label" data-i18n="permission">下ボタンの許可<button type="button" class="help" aria-label="下ボタンの許可 の説明" data-i18n-aria="permissionHelp" data-help="最初に一度だけ、手元のマイクの下ボタンを押して許可します。同じ受信機につながるすべてのマイクが対象です。&#10;許可のための1回では Skydive は操作しません。取り消すと、もう一度許可するまで下ボタンでは何も操作しません。" data-i18n-help="permissionTip">?</button></span>
-          <span class="row-value" id="consent-begin" hidden>
-            <span class="value" data-i18n="pending">未許可</span>
-            <button type="button" class="btn" id="begin" data-i18n="authorize">許可を始める…</button>
-          </span>
-          <span class="row-value waiting" id="consent-wait" hidden>
-            <span data-i18n="pressOnce">下ボタンを1回押してください</span>
-            <span class="countdown"><span id="countdown"></span> <span data-i18n="seconds">秒</span></span>
-            <button type="button" class="btn" id="cancel" data-i18n="cancel">キャンセル</button>
-          </span>
-          <span class="row-value" id="consent-granted" hidden>
-            <span class="value" data-i18n="allowed">許可済み</span>
-            <button type="button" class="btn" id="revoke" data-i18n="revokeAccess">許可を取り消す</button>
-          </span>
-        </div>
-      </div>
-    </section>
-
     <div class="cards" id="cards" hidden></div>
     <p class="footnote" id="note" hidden></p>
+    <p class="footnote home-foot" id="home-foot" data-i18n="home.foot"></p>
   </section>
 
-  <section id="tab-settings" class="tab" aria-label="設定" data-i18n-aria="settings" hidden>
+  <section id="tab-settings" class="tab" data-i18n-label="tab.settings" hidden>
+    <h2 class="group-label" data-i18n="press.title"></h2>
+    <div class="group">
+      <label class="row" id="control-row">
+        <span class="row-label"><span id="control-name" data-i18n="control.name"></span><button type="button" class="help" data-i18n-about="control.name" data-i18n-help="control.help">?</button></span>
+        <input id="control" type="checkbox" role="switch" class="switch" aria-labelledby="control-name" checked>
+      </label>
+      <label class="row">
+        <span class="row-label"><span data-i18n="target.name"></span><button type="button" class="help" data-i18n-about="target.name" data-i18n-help="target.help">?</button></span>
+        <span class="row-value popup"><select id="selector-target">
+          <option value="both" data-i18n="target.both"></option>
+          <option value="skydive" data-i18n="target.skydive"></option>
+          <option value="dots" data-i18n="target.dots"></option>
+        </select></span>
+      </label>
+      <label class="row" data-target="both">
+        <span class="row-label" data-i18n="order.name"></span>
+        <span class="row-value popup"><select id="selector-order">
+          <option value="skydive_first">Skydive → Dot</option>
+          <option value="dots_first">Dot → Skydive</option>
+        </select></span>
+      </label>
+      <label class="row" data-target="both">
+        <span class="row-label"><span data-i18n="beat.name"></span><button type="button" class="help" data-i18n-about="beat.name" data-i18n-help="beat.help">?</button></span>
+        <span class="row-value"><input id="selector-beat" type="number" min="500" max="2000" step="1" inputmode="numeric"><span class="unit">ms</span></span>
+      </label>
+    </div>
+
+    <h2 class="group-label" data-i18n="overlay.title"></h2>
+    <div class="group">
+      <label class="row">
+        <span class="row-label"><span data-i18n="overlay.style.name"></span><button type="button" class="help" data-i18n-about="overlay.style.name" data-i18n-help="overlay.style.help">?</button></span>
+        <span class="row-value popup"><select id="overlay-style">
+          <option value="icons" data-i18n="overlay.style.icons"></option>
+          <option value="icons_vertical" data-i18n="overlay.style.vertical"></option>
+          <option value="labels" data-i18n="overlay.style.labels"></option>
+        </select></span>
+      </label>
+      <div class="row">
+        <span class="row-label"><span id="overlay-place-name" data-i18n="overlay.place.name"></span><button type="button" class="help" data-i18n-about="overlay.place.name" data-i18n-help="overlay.place.help">?</button></span>
+        <span class="row-value">
+          <button type="button" class="btn" id="overlay-adjust" aria-describedby="overlay-place-name overlay-hint"></button>
+          <button type="button" class="btn" id="overlay-reset-place" data-i18n="overlay.place.reset"></button>
+        </span>
+        <p id="overlay-hint" class="row-note" role="status"></p>
+      </div>
+      <div class="row" id="overlay-color-row">
+        <span class="row-label"><span data-i18n="overlay.color.name"></span><button type="button" class="help" data-i18n-about="overlay.color.name" data-i18n-help="overlay.color.help">?</button></span>
+        <span class="row-value">
+          <label class="swatch">Skydive<input type="color" id="overlay-color-skydive" value="#409cff" data-i18n-label="overlay.color.skydive"></label>
+          <label class="swatch">Dot<input type="color" id="overlay-color-dots" value="#3ee0a0" data-i18n-label="overlay.color.dots"></label>
+          <button type="button" class="btn" id="overlay-reset-colors" data-i18n="overlay.color.reset"></button>
+        </span>
+      </div>
+      <div class="row" data-target="both">
+        <span class="row-label"><span data-i18n="preview.name"></span><button type="button" class="help" data-i18n-about="preview.name" data-i18n-help="preview.help">?</button></span>
+        <span class="row-value"><button type="button" class="btn" id="selector-preview" data-i18n="preview.button"></button></span>
+      </div>
+    </div>
+
+    <h2 class="group-label">Dot</h2>
+    <div class="group">
+      <label class="row">
+        <span class="row-label" data-i18n="submit.name"></span>
+        <span class="row-value popup"><select id="dots-submit">
+          <option value="enter" data-i18n="submit.send"></option>
+          <option value="none" data-i18n="submit.keep"></option>
+        </select></span>
+      </label>
+      <label class="row">
+        <span class="row-label"><span data-i18n="undo.name"></span><button type="button" class="help" data-i18n-about="undo.name" data-i18n-help="undo.help">?</button></span>
+        <span class="row-value"><input id="selector-undo" type="number" min="0" max="5" step="0.1" inputmode="decimal"><span class="unit" data-i18n="unit.seconds"></span></span>
+      </label>
+      <label class="row">
+        <span class="row-label"><span data-i18n="delay.name"></span><button type="button" class="help" data-i18n-about="delay.name" data-i18n-help="delay.help">?</button></span>
+        <span class="row-value"><input id="dots-delay" type="number" min="0" max="1500" step="1" inputmode="numeric"><span class="unit">ms</span></span>
+      </label>
+      <label class="row">
+        <span class="row-label"><span data-i18n="dotslimit.name"></span><button type="button" class="help" data-i18n-about="dotslimit.name" data-i18n-help="dotslimit.help">?</button></span>
+        <span class="row-value"><input id="dots-limit" type="number" min="1" max="60" step="1" inputmode="numeric"><span class="unit" data-i18n="unit.minutes"></span></span>
+      </label>
+    </div>
+
     <h2 class="group-label">Skydive</h2>
     <div class="group">
       <div class="row">
-        <span class="row-label"><span id="shortcut-title" data-i18n="shortcut">起動ショートカット</span><button type="button" class="help" aria-label="起動ショートカット の説明" data-i18n-aria="shortcutHelp" data-help="Skydive が画面に出ていないときに、下ボタンで送るキーです。枠をクリックして、使いたいキーを同時に押すと記録します。&#10;未設定（×）なら何も押しません。" data-i18n-help="shortcutTip">?</button></span>
+        <span class="row-label"><span id="shortcut-title" data-i18n="shortcut.name"></span><button type="button" class="help" data-i18n-about="shortcut.name" data-i18n-help="shortcut.help">?</button></span>
         <span class="row-value">
           <button type="button" id="recorder" class="recorder" aria-describedby="shortcut-title recorder-hint"></button>
-          <button class="btn" type="button" id="shortcut-default" data-i18n="defaultKey">既定</button>
-          <button class="btn icon" type="button" id="shortcut-clear" aria-label="クリア" data-i18n-aria="clear" title="クリア（未設定にする）" data-i18n-title="clearTitle">×</button>
+          <button class="btn" type="button" id="shortcut-default" data-i18n="shortcut.default"></button>
+          <button class="btn icon" type="button" id="shortcut-clear" data-i18n-label="shortcut.clear" data-i18n-title="shortcut.clear.title">×</button>
         </span>
         <p id="recorder-hint" class="row-note" role="status"></p>
       </div>
       <label class="row">
-        <span class="row-label"><span id="smart-name" data-i18n="stopOnPress">作業中の1回押しで停止</span><button type="button" class="help" aria-label="作業中の1回押しで停止の説明" data-i18n-aria="stopHelp" data-help="オンにすると、Skydive が作業している間に下ボタンを1回押したとき、その作業を止めます。" data-i18n-help="stopTip">?</button></span>
+        <span class="row-label"><span id="smart-name" data-i18n="smart.name"></span><button type="button" class="help" data-i18n-about="smart.name" data-i18n-help="smart.help">?</button></span>
         <input id="smart" type="checkbox" role="switch" class="switch" aria-labelledby="smart-name">
       </label>
-    </div>
-
-    <h2 class="group-label" data-i18n="safety">安全</h2>
-    <div class="group">
       <form id="limit-form" class="row" novalidate>
-        <span class="row-label" data-i18n="autoStop">聞き取りの自動停止<button type="button" class="help" id="limit-text" aria-label="聞き取りの自動停止 の説明" data-i18n-aria="autoStopHelp">?</button></span>
+        <span class="row-label"><span data-i18n="limit.name"></span><button type="button" class="help" data-i18n-about="limit.name" data-i18n-help="limit.help">?</button></span>
         <span class="row-value" id="limit-preset">
-          <span class="popup"><select id="limit-select" aria-label="聞き取りを止めるまでの時間" data-i18n-aria="timer"></select></span>
+          <span class="popup"><select id="limit-select" data-i18n-label="limit.select"></select></span>
         </span>
         <span class="row-value" id="limit-custom" hidden>
-          <input id="minutes" type="number" min="1" max="1440" step="1" inputmode="numeric" aria-label="上限時間（分）" data-i18n-aria="limit">
-          <span class="unit" data-i18n="minutes">分後</span>
-          <button class="btn" type="submit" data-i18n="save">保存</button>
-          <button class="btn" type="button" id="limit-cancel" data-i18n="cancel">キャンセル</button>
+          <input id="minutes" type="number" min="1" max="1440" step="1" inputmode="numeric" data-i18n-label="limit.minutes">
+          <span class="unit" data-i18n="unit.minutes"></span>
+          <button class="btn" type="submit" data-i18n="save"></button>
+          <button class="btn" type="button" id="limit-cancel" data-i18n="cancel"></button>
         </span>
       </form>
     </div>
 
-    <h2 class="group-label" data-i18n="app">アプリ</h2>
+    <h2 class="group-label" data-i18n="app.title"></h2>
     <div class="group">
       <label class="row">
-        <span class="row-label"><span id="autostart-name" data-i18n="autoStart">ログイン時に自動起動</span><button type="button" class="help" aria-label="ログイン時に自動起動 の説明" data-i18n-aria="autoStartHelp" data-help="オンにすると、Windows にサインインしたときにこのアプリを起動します。初期はオフです。&#10;登録するのは HKCU\…\Run だけです。" data-i18n-help="autoStartTip">?</button></span>
+        <span class="row-label" data-i18n="language.name"></span>
+        <span class="row-value popup"><select id="language">
+          <option value="auto" data-i18n="language.auto"></option>
+          <option value="ja" lang="ja">日本語</option>
+          <option value="en" lang="en">English</option>
+        </select></span>
+      </label>
+      <label class="row">
+        <span class="row-label"><span id="autostart-name" data-i18n="autostart.name"></span><button type="button" class="help" data-i18n-about="autostart.name" data-i18n-help="autostart.help">?</button></span>
         <input id="autostart" type="checkbox" role="switch" class="switch" aria-labelledby="autostart-name">
       </label>
     </div>
-    <p class="footnote" data-i18n="settingsNote">このアプリは Windows のドライバー、DJI 機器の設定、Windows のオーディオ設定を変更しません。</p>
-    <p class="footnote" data-i18n="volumeNote">下ボタンで Skydive を操作できる間は、DJI 下ボタンの音量アップを自動で防ぎます（ほかのキーボードの音量キーはそのまま使えます）。</p>
+    <p class="footnote" data-i18n="foot.nochange"></p>
+    <p class="footnote" data-i18n="foot.volume"></p>
   </section>
 
-  <section id="tab-diagnostics" class="tab" aria-label="診断" data-i18n-aria="diagnostics" hidden>
+  <section id="tab-diagnostics" class="tab" data-i18n-label="tab.diagnostics" hidden>
     <div class="group">
       <label class="row">
-        <span class="row-label"><span id="dryrun-name" data-i18n="dryRun">Dry-Run（お試しモード）</span><button type="button" class="help" aria-label="Dry-Run の説明" data-i18n-aria="dryRunHelp" data-help="オンの間は、状態の読み取りと記録だけを行い、Skydive は操作しません。動きを確かめたいときに使います。" data-i18n-help="dryRunTip">?</button></span>
+        <span class="row-label"><span id="dryrun-name" data-i18n="dryrun.name"></span><button type="button" class="help" data-i18n-about="dryrun.name" data-i18n-help="dryrun.help">?</button></span>
         <input id="dryrun" type="checkbox" role="switch" class="switch" aria-labelledby="dryrun-name">
       </label>
     </div>
 
-    <h2 class="group-label" data-i18n="detection">検出<button type="button" class="help" id="audio-note" aria-label="音声経路の説明" data-i18n-aria="audioHelp">?</button></h2>
+    <h2 class="group-label"><span data-i18n="detection.title"></span><button type="button" class="help" id="audio-note" data-i18n-label="detection.audio">?</button></h2>
     <div class="group">
       <div id="detection" class="rows"></div>
       <div class="row">
-        <span class="row-label" data-i18n="features">機能の確認状態<button type="button" class="help" id="capabilities-help" aria-label="機能の確認状態 の詳細" data-i18n-aria="featuresHelp">?</button></span>
+        <span class="row-label"><span data-i18n="micuse.name"></span><button type="button" class="help" data-i18n-about="micuse.name" data-i18n-help="micuse.help">?</button></span>
+        <span class="row-value"><span id="sky-mic" class="badge"></span></span>
+      </div>
+      <div class="row" id="audio-row" hidden>
+        <span class="row-label" data-i18n="audiopath.name"></span>
+        <span class="row-value"><span id="audio" class="badge"></span></span>
+      </div>
+      <div class="row">
+        <span class="row-label"><span data-i18n="caps.name"></span><button type="button" class="help" id="capabilities-help" data-i18n-about="caps.name">?</button></span>
         <span class="row-value"><span id="capabilities" class="badge"></span></span>
       </div>
       <details id="winusb" class="disclosure">
-        <summary data-i18n="winUsb">任意: WinUSB を使う場合の手順</summary>
+        <summary data-i18n="winusb.summary"></summary>
         <div class="disclosure-body">
-          <p><span data-i18n="winUsbIntro">シリアルと電池の取得に使います。このアプリはドライバーを変更しません。バインドする場合も、対象は子インターフェース</span> <b>MI_04</b><span data-i18n="winUsbWarning">（モバイルRXは MI_06）だけです。音声の MI_01 や複合デバイス全体は変更しないでください。バインド後の動作は実機未確認です。</span></p>
-          <p data-i18n="restore">元に戻す手順:</p>
+          <p data-i18n="winusb.intro"></p>
+          <p data-i18n="winusb.undo"></p>
           <ol>
-            <li data-i18n="exitFirst">アプリを「安全終了」し、自動起動がオフであることを確認します。</li>
-            <li data-i18n="deviceManager">デバイスマネージャーを開きます（Win + X）。</li>
-            <li data-i18n="uninstall">ハードウェア ID に VID_2CA3 を含む MI_04 / MI_06 を右クリックし「デバイスのアンインストール」。</li>
-            <li data-i18n="removeDriver">「このデバイスのドライバー ソフトウェアを削除する」にチェックを入れて実行します。</li>
-            <li data-i18n="scan">「ハードウェア変更のスキャン」を行うか、USB を抜き差しします。</li>
-            <li data-i18n="checkAudio">MI_04 / MI_06 が元の状態に戻り、DJI のオーディオ入力が表示されることを確認します。</li>
+            <li data-i18n="winusb.step1"></li>
+            <li data-i18n="winusb.step2"></li>
+            <li data-i18n="winusb.step3"></li>
+            <li data-i18n="winusb.step4"></li>
+            <li data-i18n="winusb.step5"></li>
+            <li data-i18n="winusb.step6"></li>
           </ol>
         </div>
       </details>
     </div>
 
     <div class="log-head">
-      <h2 class="group-label" data-i18n="log">ログ</h2>
+      <h2 class="group-label" data-i18n="log.title"></h2>
       <span class="log-actions">
-        <button type="button" class="btn" id="copy-log" data-i18n="copyLog">匿名ログをコピー</button>
-        <button type="button" class="btn" id="export" data-i18n="export">診断 JSON を保存</button>
+        <button type="button" class="btn" id="copy-log" data-i18n="log.copy"></button>
+        <button type="button" class="btn" id="export" data-i18n="log.export"></button>
       </span>
     </div>
-    <div id="log" tabindex="0" role="region" aria-label="ログ" data-i18n-aria="log"></div>
+    <div id="log" tabindex="0" role="region" data-i18n-label="log.title"></div>
     <footer class="diag-footer">
       <span id="about" class="about"></span>
-      <button type="button" class="btn" id="exit" data-i18n="exit">安全終了</button>
+      <button type="button" class="btn" id="exit" data-i18n="quit"></button>
     </footer>
   </section>
 </main>
@@ -208,13 +275,10 @@
   <h2 id="confirm-title"></h2>
   <p id="confirm-body"></p>
   <form method="dialog" class="dialog-actions">
-    <button class="btn" value="cancel" autofocus data-i18n="cancel">キャンセル</button>
+    <button class="btn" value="cancel" autofocus data-i18n="cancel"></button>
     <button class="btn primary" value="ok" id="confirm-ok"></button>
   </form>
 </dialog>
-<script>
-/*__I18N__*/
-</script>
 <script>
 /*__SCRIPT__*/
 </script>

@@ -3,14 +3,14 @@ name = "smb-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Lightweight Windows 11 tray application for the DJI Mic Mini 2S / Skydive bridge."
+description = "Skydive + Dot Mic Bridge: a Windows tray app that starts and stops Skydive or Dot with the lower button of a DJI Mic."
 
 [lib]
 name = "smb_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "smb-app"
+name = "skydive-dot-mic-bridge"
 path = "src/main.rs"
 
 [dependencies]

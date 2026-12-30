@@ -12,6 +12,7 @@
 //! apart.
 
 use crate::target::{ListeningState, SkydiveState};
+use crate::tr;
 
 /// The six user-facing states (one colour each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,14 +79,17 @@ impl BridgeVisualState {
     }
 
     /// Short Japanese label of the state.
-    pub const fn label_ja(self) -> &'static str {
+    pub fn label_ja(self) -> &'static str {
         match self {
-            Self::Ready => "準備 OK",
-            Self::Listening => "Skydive が聞いています",
-            Self::TaskRunning => "Skydive が作業中",
-            Self::Inactive => "停止中",
-            Self::NeedsAttention => "確認が必要",
-            Self::StopUnconfirmedAlert => "聞き取りの停止を確認できません",
+            Self::Ready => tr!("準備 OK", "Ready"),
+            Self::Listening => tr!("Skydive が聞いています", "Skydive is listening"),
+            Self::TaskRunning => tr!("Skydive が作業中", "Skydive is working"),
+            Self::Inactive => tr!("停止中", "Inactive"),
+            Self::NeedsAttention => tr!("確認が必要", "Needs attention"),
+            Self::StopUnconfirmedAlert => tr!(
+                "聞き取りの停止を確認できません",
+                "Couldn't confirm that listening stopped"
+            ),
         }
     }
 }
@@ -94,17 +98,13 @@ impl BridgeVisualState {
 /// only from the receiver side (before looking at Skydive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PressReadiness {
-    /// The engine is waiting for the press that grants receiver consent.
-    ConsentPending,
     /// The master switch is off (paused).
     Paused,
     /// No receiver is connected.
     NoReceiver,
     /// More than one receiver is connected; presses cannot be attributed.
     MultipleReceivers,
-    /// A receiver is connected but its lower button was never permitted.
-    NeedsConsent,
-    /// The receiver (or transmitter) is permitted but switched off.
+    /// The receiver (or transmitter) is switched off.
     ButtonControlOff,
     /// The lower-button short press is not verified for this receiver.
     CapabilityUnverified,
@@ -162,8 +162,6 @@ pub enum NoActionReason {
     Paused,
     /// More than one receiver is connected.
     MultipleReceivers,
-    /// The receiver's lower button was never permitted.
-    NeedsConsent,
     /// Button control is switched off for this receiver / transmitter.
     ButtonControlOff,
     /// The short press is not verified for this receiver.
@@ -180,9 +178,6 @@ pub enum NoActionReason {
     NoTaskRunning,
     /// The button is never used for AI actions (upper button, long press).
     UnsupportedButton,
-    /// The press came right after the press that granted consent (a bounce
-    /// or an accidental double press) and was kept from acting.
-    ConsentJustGranted,
     /// The target refused the operation and nothing was performed. Callers
     /// that know more (dry-run, missing launch shortcut) narrow this down
     /// with [`NoActionReason::refine_target_refusal`].
@@ -202,12 +197,19 @@ pub enum NoActionReason {
 pub const SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA: &str =
     "Skydive に接続していません（画面の「Skydive に接続…」を押してください）";
 
+/// [`SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA`] in the current display language.
+pub fn skydive_permission_required_message() -> &'static str {
+    tr!(
+        SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA,
+        "Not connected to Skydive (click \"Connect to Skydive…\" in the window)"
+    )
+}
+
 impl NoActionReason {
     /// Every reason.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 14] = [
         Self::Paused,
         Self::MultipleReceivers,
-        Self::NeedsConsent,
         Self::ButtonControlOff,
         Self::CapabilityUnverified,
         Self::AmbiguousTransmitter,
@@ -216,7 +218,6 @@ impl NoActionReason {
         Self::TaskRunningSmartPressOff,
         Self::NoTaskRunning,
         Self::UnsupportedButton,
-        Self::ConsentJustGranted,
         Self::TargetRefused,
         Self::DryRun,
         Self::LaunchShortcutMissing,
@@ -257,7 +258,6 @@ impl NoActionReason {
         match self {
             Self::Paused => "paused",
             Self::MultipleReceivers => "multiple_receivers",
-            Self::NeedsConsent => "needs_consent",
             Self::ButtonControlOff => "button_control_off",
             Self::CapabilityUnverified => "capability_unverified",
             Self::AmbiguousTransmitter => "ambiguous_transmitter",
@@ -266,7 +266,6 @@ impl NoActionReason {
             Self::TaskRunningSmartPressOff => "task_running_smart_press_off",
             Self::NoTaskRunning => "no_task_running",
             Self::UnsupportedButton => "unsupported_button",
-            Self::ConsentJustGranted => "consent_just_granted",
             Self::TargetRefused => "target_refused",
             Self::DryRun => "dry_run",
             Self::LaunchShortcutMissing => "launch_shortcut_missing",
@@ -276,50 +275,83 @@ impl NoActionReason {
 
     /// One plain-Japanese sentence telling the user that the press was seen
     /// and why nothing was done.
-    pub const fn message_ja(self) -> &'static str {
+    pub fn message_ja(self) -> &'static str {
         match self {
-            Self::Paused => "押されましたが、一時停止中のため何もしませんでした",
+            Self::Paused => tr!(
+                "何もしませんでした（一時停止中です）",
+                "Nothing happened: the app is paused"
+            ),
             Self::MultipleReceivers => {
-                "押されましたが、受信機が複数つながっていて区別できないため何もしませんでした"
-            }
-            Self::NeedsConsent => {
-                "押されましたが、この受信機の下ボタン操作がまだ許可されていないため何もしませんでした"
+                tr!(
+                    "何もしませんでした（受信機が複数つながっています）",
+                    "Nothing happened: more than one receiver is connected, and the app can't tell them apart"
+                )
             }
             Self::ButtonControlOff => {
-                "押されましたが、「下ボタンで Skydive を操作」がオフのため何もしませんでした"
+                tr!(
+                    "何もしませんでした（「下ボタンで操作する」がオフです）",
+                    "Nothing happened: \"Use the lower button\" is off"
+                )
             }
             Self::CapabilityUnverified => {
-                "押されましたが、この受信機では下ボタンの動作が未確認のため何もしませんでした"
+                tr!(
+                    "何もしませんでした（この受信機での動作は未確認です）",
+                    "Nothing happened: the lower button hasn't been verified on this receiver"
+                )
             }
             Self::AmbiguousTransmitter => {
-                "押されましたが、どのマイクが押されたか特定できないため何もしませんでした"
+                tr!(
+                    "何もしませんでした（どのマイクか特定できません）",
+                    "Nothing happened: the app couldn't tell which mic was pressed"
+                )
             }
             Self::AttributionLost => {
-                "押されましたが、直後に接続の状態が変わったため何もしませんでした"
+                tr!(
+                    "何もしませんでした（直後に接続の状態が変わりました）",
+                    "Nothing happened: the connection changed just then"
+                )
             }
             Self::TargetStateUnknown => {
-                "押されましたが、Skydive の状態を読めなかったため何もしませんでした"
+                tr!(
+                    "何もしませんでした（Skydive の状態を読めませんでした）",
+                    "Nothing happened: Skydive's state couldn't be read"
+                )
             }
             Self::TaskRunningSmartPressOff => {
-                "押されましたが、Skydive が作業中のため何もしませんでした（作業中の停止はオフの設定です）"
+                tr!(
+                    "Skydive が作業中のため、何もしませんでした（「作業中の1回押しで停止」がオフです）",
+                    "Nothing happened: Skydive is working (\"Press once to stop a task\" is off)"
+                )
             }
-            Self::NoTaskRunning => "押されましたが、止める作業がなかったため何もしませんでした",
+            Self::NoTaskRunning => tr!(
+                "何もしませんでした（止める作業がありません）",
+                "Nothing happened: there was no task to stop"
+            ),
             Self::UnsupportedButton => {
-                "このボタンは Skydive の操作に使わないため何もしませんでした"
-            }
-            Self::ConsentJustGranted => {
-                "許可した直後の押下のため何もしませんでした。もう一度押すと Skydive を操作できます"
+                tr!(
+                    "何もしませんでした（Skydive の操作に使わないボタンです）",
+                    "Nothing happened: this button isn't used by the app"
+                )
             }
             Self::TargetRefused => {
-                "押されましたが、Skydive を操作できる状態ではなかったため何もしませんでした"
+                tr!(
+                    "何もしませんでした（Skydive を操作できない状態でした）",
+                    "Nothing happened: Skydive wasn't ready"
+                )
             }
             Self::DryRun => {
-                "押されましたが、Dry-Run（実際には操作しないお試しモード）のため何もしませんでした"
+                tr!(
+                    "何もしませんでした（お試しモードの Dry-Run 中です）",
+                    "Nothing happened: dry run is on (a test mode that doesn't control anything)"
+                )
             }
             Self::LaunchShortcutMissing => {
-                "押されましたが、Skydive が起動しておらず、起動ショートカットも未設定のため何もしませんでした"
+                tr!(
+                    "Skydive が起動していないため、何もしませんでした（起動ショートカットも未設定です）",
+                    "Nothing happened: Skydive isn't running and no launch shortcut is set"
+                )
             }
-            Self::SkydivePermissionRequired => SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA,
+            Self::SkydivePermissionRequired => skydive_permission_required_message(),
         }
     }
 }
@@ -333,8 +365,6 @@ pub enum FeedbackKind {
     NothingDone,
     /// An operation was attempted but could not be confirmed.
     Warning,
-    /// The press granted receiver consent (no AI action was run).
-    ConsentGranted,
 }
 
 /// What to tell the user about one button press. Every press produces one,
@@ -376,15 +406,6 @@ impl PressFeedback {
             message_ja: message_ja.into(),
         }
     }
-
-    /// Feedback for the press that granted receiver consent.
-    pub fn consent_granted() -> Self {
-        Self {
-            kind: FeedbackKind::ConsentGranted,
-            reason: None,
-            message_ja: "下ボタンの押下を確認しました。これからは下ボタンで Skydive を操作できます（今回の押下では Skydive を操作していません）".to_string(),
-        }
-    }
 }
 
 /// What the next lower-button press will do, as shown to the user.
@@ -398,8 +419,6 @@ pub enum NextPress {
     StopListening,
     /// Stop the running task.
     StopTask,
-    /// Grant receiver consent (press-to-consent is waiting).
-    GrantConsent,
     /// Nothing will happen.
     Nothing,
 }
@@ -407,10 +426,6 @@ pub enum NextPress {
 /// The single thing the user is asked to do in the yellow state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Attention {
-    /// Press the lower button once to permit it (consent is pending).
-    PressToConsent,
-    /// Start the permission step (no consent for this receiver yet).
-    GrantConsent,
     /// Unplug the extra receiver.
     DisconnectExtraReceiver,
     /// The short press is not verified for this receiver.
@@ -496,7 +511,12 @@ impl BridgeStatus {
     }
 }
 
-const NOTHING_HAPPENS: &str = "いま下ボタンを押しても何も起きません";
+fn nothing_happens() -> &'static str {
+    tr!(
+        "いま下ボタンを押しても何も起きません",
+        "Pressing the lower button does nothing right now"
+    )
+}
 
 /// Derive the unified status from observed facts.
 ///
@@ -516,83 +536,83 @@ fn derive_bridge_core(facts: &StatusFacts) -> BridgeStatus {
     if facts.stop_unconfirmed {
         return BridgeStatus::new(
             V::StopUnconfirmedAlert,
-            "聞き取りの停止を確認できませんでした",
+            tr!("聞き取りの停止を確認できませんでした", "Couldn't confirm that listening stopped"),
             NextPress::Nothing,
-            "Skydive の画面で、聞き取りが止まっているか確認してください（利用枠を消費し続けるおそれがあります）",
+            tr!(
+                "Skydive の画面で、停止しているか確認してください（利用枠を消費し続けるおそれがあります）",
+                "Check in the Skydive window that listening has stopped (it may still be using your quota)"
+            ),
             None,
         );
     }
 
     match facts.readiness {
-        PressReadiness::ConsentPending => {
-            return BridgeStatus::new(
-                V::NeedsAttention,
-                "マイクの下ボタンを1回押してください",
-                NextPress::GrantConsent,
-                "押すと、この受信機の下ボタンで Skydive を操作できるようになります（今回の押下では Skydive を操作しません）",
-                Some(Attention::PressToConsent),
-            );
-        }
         PressReadiness::Paused => {
             return BridgeStatus::new(
                 V::Inactive,
-                "一時停止中です",
+                tr!("一時停止中です", "Paused"),
                 NextPress::Nothing,
-                NOTHING_HAPPENS,
+                nothing_happens(),
                 None,
             );
         }
         PressReadiness::NoReceiver => {
             return BridgeStatus::new(
                 V::Inactive,
-                "受信機が見つかりません",
+                tr!("受信機が見つかりません", "No receiver found"),
                 NextPress::Nothing,
-                "受信機を PC につなぐと使えます",
+                tr!(
+                    "受信機を PC につなぐと使えます",
+                    "Connect the receiver to your PC to get started"
+                ),
                 None,
             );
         }
         PressReadiness::ButtonControlOff => {
             return BridgeStatus::new(
                 V::Inactive,
-                "「下ボタンで Skydive を操作」はオフです",
+                tr!("下ボタン操作は一時停止中です", "Lower-button control is paused"),
                 NextPress::Nothing,
-                "いま下ボタンを押しても何も起きません（マイクは普通のマイクとして使えます）",
+                tr!(
+                    "いま下ボタンを押しても何も起きません（マイクは普通のマイクとして使えます）",
+                    "Pressing the lower button does nothing right now (the mic still works as a normal mic)"
+                ),
                 None,
             );
         }
         PressReadiness::MultipleReceivers => {
             return BridgeStatus::new(
                 V::NeedsAttention,
-                "受信機が複数つながっています",
+                tr!("受信機が複数つながっています", "More than one receiver is connected"),
                 NextPress::Nothing,
-                "受信機を1台だけにすると使えます（いま押しても何も起きません）",
+                tr!(
+                    "受信機を1台だけにすると使えます（いま押しても何も起きません）",
+                    "Connect only one receiver to use the lower button (pressing it does nothing for now)"
+                ),
                 Some(Attention::DisconnectExtraReceiver),
-            );
-        }
-        PressReadiness::NeedsConsent => {
-            return BridgeStatus::new(
-                V::NeedsAttention,
-                "下ボタンの操作をまだ許可していません",
-                NextPress::Nothing,
-                "「許可を始める…」を押してから、マイクの下ボタンを1回押してください",
-                Some(Attention::GrantConsent),
             );
         }
         PressReadiness::CapabilityUnverified => {
             return BridgeStatus::new(
                 V::NeedsAttention,
-                "この受信機では下ボタンの動作が未確認です",
+                tr!(
+                    "この受信機では下ボタンの動作が未確認です",
+                    "The lower button hasn't been verified on this receiver"
+                ),
                 NextPress::Nothing,
-                NOTHING_HAPPENS,
+                nothing_happens(),
                 Some(Attention::UnverifiedReceiver),
             );
         }
         PressReadiness::AmbiguousTransmitter => {
             return BridgeStatus::new(
                 V::NeedsAttention,
-                "どのマイクが押されたか特定できません",
+                tr!(
+                    "どのマイクが押されたか特定できません",
+                    "Can't tell which mic was pressed"
+                ),
                 NextPress::Nothing,
-                NOTHING_HAPPENS,
+                nothing_happens(),
                 Some(Attention::AmbiguousTransmitter),
             );
         }
@@ -602,9 +622,12 @@ fn derive_bridge_core(facts: &StatusFacts) -> BridgeStatus {
     if facts.dry_run {
         return BridgeStatus::new(
             V::Inactive,
-            "お試しモードです",
+            tr!("お試しモードです", "Dry run is on"),
             NextPress::Nothing,
-            "いま下ボタンを押しても Skydive は操作しません（記録だけ行います）",
+            tr!(
+                "いま下ボタンを押しても実際には操作しません（記録だけ行います）",
+                "Presses are only logged right now. Nothing is actually controlled"
+            ),
             None,
         );
     }
@@ -612,9 +635,12 @@ fn derive_bridge_core(facts: &StatusFacts) -> BridgeStatus {
     if facts.skydive_permission_required {
         return BridgeStatus::new(
             V::NeedsAttention,
-            "Skydive に接続していません",
+            tr!("Skydive に接続していません", "Not connected to Skydive"),
             NextPress::Nothing,
-            "「Skydive に接続…」を押すと使えます（いま下ボタンを押しても何も起きません）",
+            tr!(
+                "「Skydive に接続…」を押すと使えます（いま下ボタンを押しても何も起きません）",
+                "Choose \"Connect to Skydive…\" to use the lower button (pressing it does nothing for now)"
+            ),
             Some(Attention::AllowSkydiveControl),
         );
     }
@@ -627,16 +653,16 @@ fn derive_bridge_core(facts: &StatusFacts) -> BridgeStatus {
     match plan {
         PressPlan::StopTask => BridgeStatus::new(
             V::TaskRunning,
-            "Skydive が作業中です",
+            tr!("Skydive が作業中です", "Skydive is working"),
             NextPress::StopTask,
-            "下ボタンを押すと作業を止めます",
+            tr!("下ボタンを押すと作業を止めます", "Press the lower button to stop the task"),
             None,
         ),
         PressPlan::StopListening => BridgeStatus::new(
             V::Listening,
-            "Skydive が聞いています",
+            tr!("Skydive が聞いています", "Skydive is listening"),
             NextPress::StopListening,
-            "下ボタンを押すと聞き取りを止めます",
+            tr!("下ボタンを押すと聞き取りを止めます", "Press the lower button to stop listening"),
             None,
         ),
         PressPlan::StartListening => {
@@ -644,42 +670,54 @@ fn derive_bridge_core(facts: &StatusFacts) -> BridgeStatus {
                 if facts.launch_shortcut_configured {
                     BridgeStatus::new(
                         V::Ready,
-                        "準備 OK",
+                        tr!("準備 OK", "Ready"),
                         NextPress::LaunchAndStartListening,
-                        "下ボタンを押すと Skydive を呼び出して聞き取りを始めます",
+                        tr!(
+                            "下ボタンを押すと Skydive を呼び出して聞き取りを始めます",
+                            "Press the lower button to open Skydive and start listening"
+                        ),
                         None,
                     )
                 } else {
                     BridgeStatus::new(
                         V::NeedsAttention,
-                        "Skydive が画面に出ていません",
+                        tr!("Skydive が画面に出ていません", "Skydive isn't on screen"),
                         NextPress::Nothing,
-                        "Skydive を呼び出すショートカットを設定すると、下ボタンで呼び出せます（いま押しても何も起きません）",
+                        tr!(
+                            "起動ショートカットを設定すると使えます（いま押しても何も起きません）",
+                            "Set a launch shortcut to open Skydive (pressing the lower button does nothing for now)"
+                        ),
                         Some(Attention::ConfigureLaunchShortcut),
                     )
                 }
             } else {
                 BridgeStatus::new(
                     V::Ready,
-                    "準備 OK",
+                    tr!("準備 OK", "Ready"),
                     NextPress::StartListening,
-                    "下ボタンを押すと Skydive に話しかけられます",
+                    tr!("下ボタンを押すと Skydive に話しかけられます", "Press the lower button to talk to Skydive"),
                     None,
                 )
             }
         }
         PressPlan::Nothing(NoActionReason::TaskRunningSmartPressOff) => BridgeStatus::new(
             V::TaskRunning,
-            "Skydive が作業中です",
+            tr!("Skydive が作業中です", "Skydive is working"),
             NextPress::Nothing,
-            "作業中は下ボタンを押しても何も起きません（作業中の停止はオフの設定です）",
+            tr!(
+                "作業中は下ボタンを押しても何も起きません（「作業中の1回押しで停止」がオフです）",
+                "The lower button does nothing while Skydive is working (\"Press once to stop a task\" is off)"
+            ),
             None,
         ),
         PressPlan::Nothing(_) => BridgeStatus::new(
             V::NeedsAttention,
-            "Skydive の状態を読めません",
+            tr!("Skydive の状態を読めません", "Can't read Skydive's state"),
             NextPress::Nothing,
-            "状態が分かるまで、下ボタンを押しても何も起きません",
+            tr!(
+                "状態が分かるまで、下ボタンを押しても何も起きません",
+                "The lower button does nothing until the state can be read"
+            ),
             Some(Attention::SkydiveStateUnknown),
         ),
     }
@@ -797,10 +835,6 @@ mod tests {
     #[test]
     fn receiver_side_blockers_are_never_green_whatever_skydive_does() {
         let cases = [
-            (
-                PressReadiness::ConsentPending,
-                BridgeVisualState::NeedsAttention,
-            ),
             (PressReadiness::Paused, BridgeVisualState::Inactive),
             (PressReadiness::NoReceiver, BridgeVisualState::Inactive),
             (
@@ -809,10 +843,6 @@ mod tests {
             ),
             (
                 PressReadiness::MultipleReceivers,
-                BridgeVisualState::NeedsAttention,
-            ),
-            (
-                PressReadiness::NeedsConsent,
                 BridgeVisualState::NeedsAttention,
             ),
             (
@@ -830,12 +860,11 @@ mod tests {
                 facts.readiness = readiness;
                 let status = derive_bridge_status(&facts);
                 assert_eq!(status.state, expected, "{readiness:?} / {skydive:?}");
-                let wanted = if readiness == PressReadiness::ConsentPending {
-                    NextPress::GrantConsent
-                } else {
-                    NextPress::Nothing
-                };
-                assert_eq!(status.next_press, wanted, "{readiness:?} / {skydive:?}");
+                assert_eq!(
+                    status.next_press,
+                    NextPress::Nothing,
+                    "{readiness:?} / {skydive:?}"
+                );
                 assert_eq!(
                     status.attention.is_some(),
                     expected == BridgeVisualState::NeedsAttention
@@ -900,11 +929,7 @@ mod tests {
         assert_eq!(keys.len(), reasons.len());
         assert_eq!(
             NoActionReason::TargetStateUnknown.message_ja(),
-            "押されましたが、Skydive の状態を読めなかったため何もしませんでした"
-        );
-        assert_eq!(
-            PressFeedback::consent_granted().kind,
-            FeedbackKind::ConsentGranted
+            "何もしませんでした（Skydive の状態を読めませんでした）"
         );
         assert_eq!(PressFeedback::done("x").kind, FeedbackKind::Done);
         assert_eq!(PressFeedback::warning("x").kind, FeedbackKind::Warning);

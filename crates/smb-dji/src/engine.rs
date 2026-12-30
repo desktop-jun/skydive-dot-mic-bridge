@@ -11,13 +11,14 @@
 //! * the [`ListenGuard`] only ever stops an app-owned session, and only when
 //!   the target's listening state is confirmed.
 //!
-//! Receiver-unit consent: a zero-driver HID press carries no transmitter
-//! identity, so the user consents per receiver. The consent is created only by
-//! a real button press requested through
-//! [`BridgeEngine::begin_press_to_consent`] (that press runs no action), is
-//! stored in [`AppConfig::receiver_consents`], and survives restart,
-//! sleep/resume and re-plugging; only an explicit switch-off or revoke
-//! disables it.
+//! Receiver-unit control: a zero-driver HID press carries no transmitter
+//! identity, so such a press is attributed to the receiver as a whole. There
+//! is no permission step: the lower button of a single connected receiver
+//! works from the start. The user can switch it off (and on again) per
+//! receiver; that switch is stored in [`AppConfig::receiver_consents`] and
+//! survives restart, sleep/resume and re-plugging. The capability check, the
+//! single-receiver rule and the rules for observed transmitters are
+//! unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,6 +41,7 @@ use smb_core::target::{
     ActionTarget, GuardEvent, GuardTrigger, ListenGuard, ListeningState, TargetResult,
 };
 use smb_core::telemetry::TxTelemetry;
+use smb_core::{tr, trf};
 
 use crate::adapter::{AdapterEvent, ReceiverAdapter, ReceiverInfo};
 use crate::duml::build_get_version_v2;
@@ -48,16 +50,7 @@ use crate::duml::build_get_version_v2;
 /// name. The name is cosmetic and never participates in identity resolution.
 pub const MAX_DISPLAY_NAME_CHARS: usize = 32;
 
-/// How long the engine waits for the consenting button press after
-/// [`BridgeEngine::begin_press_to_consent`] before giving up.
-pub const PRESS_TO_CONSENT_TIMEOUT_MS: u64 = 60_000;
-
-/// After the press that granted consent, further lower-button presses of the
-/// same receiver are ignored for this long, so a switch bounce or an
-/// accidental double press cannot start listening.
-pub const CONSENT_SETTLE_MS: u64 = 1_500;
-
-fn receiver_requires_hid_consent(rx_instance_id: &str) -> bool {
+fn receiver_is_hid_only(rx_instance_id: &str) -> bool {
     parse_device_id(rx_instance_id)
         .is_some_and(|device| device.is_dji() && !device.hid_button_verified_on_hardware())
 }
@@ -73,74 +66,11 @@ fn receiver_requires_hid_consent(rx_instance_id: &str) -> bool {
 pub const LATE_START_CONFIRM_MS: u64 = 15_000;
 
 /// What the user is told when listening started.
-const LISTENING_STARTED_MESSAGE_JA: &str = "Skydive の聞き取りを始めました";
-
-/// A press-to-consent request that is waiting for the real button press.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingConsent {
-    /// Receiver whose lower button must be pressed.
-    pub rx_instance_id: String,
-    /// Engine-clock time after which the request expires.
-    pub deadline_ms: u64,
-    /// Wall-clock time recorded with the consent (milliseconds since the
-    /// Unix epoch), supplied by the caller when the request started.
-    pub consent_unix_ms: u64,
-}
-
-/// Why a press-to-consent request could not start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ConsentRefusal {
-    /// No receiver is connected.
-    NoReceiver,
-    /// More than one receiver is connected; a press could not be tied to one.
-    MultipleReceivers,
-    /// The lower-button short press is not verified for this receiver, so a
-    /// consent could never lead to an action.
-    CapabilityUnverified,
-    /// Individual transmitters are observed (Bulk access). Presses are then
-    /// attributed per transmitter, so a receiver-unit consent would not be
-    /// what decides and must not be promised.
-    TransmittersVisible,
-}
-
-impl ConsentRefusal {
-    /// One plain-Japanese sentence for the user.
-    pub const fn message_ja(self) -> &'static str {
-        match self {
-            Self::NoReceiver => "受信機が見つからないため、許可の手順を始められません。受信機を PC につないでください",
-            Self::MultipleReceivers => "受信機が複数つながっているため、許可の手順を始められません。受信機を 1 台だけにしてください",
-            Self::CapabilityUnverified => "この受信機では下ボタンの動作が未確認のため、許可の手順を始められません",
-            Self::TransmittersVisible => "マイクを 1 台ずつ見分けられる状態のため、受信機単位の許可は使いません。マイクごとの切り替えを使ってください",
-        }
-    }
-}
-
-/// Why a pending press-to-consent request ended without a consent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ConsentCancelReason {
-    /// The user cancelled the request.
-    UserCancelled,
-    /// No press arrived within [`PRESS_TO_CONSENT_TIMEOUT_MS`].
-    TimedOut,
-    /// A receiver was connected or disconnected while waiting.
-    TopologyChanged,
-    /// The system suspended or resumed while waiting.
-    SleepResume,
-    /// The application is exiting.
-    AppExit,
-}
-
-impl ConsentCancelReason {
-    /// One plain-Japanese sentence for the user.
-    pub const fn message_ja(self) -> &'static str {
-        match self {
-            Self::UserCancelled => "許可の手順を取り消しました",
-            Self::TimedOut => "下ボタンが押されなかったため、許可の手順を終了しました",
-            Self::TopologyChanged => "受信機の接続が変わったため、許可の手順を終了しました",
-            Self::SleepResume => "スリープのため、許可の手順を終了しました",
-            Self::AppExit => "アプリを終了するため、許可の手順を終了しました",
-        }
-    }
+fn listening_started_message_ja() -> &'static str {
+    tr!(
+        "Skydive の聞き取りを始めました",
+        "Skydive started listening"
+    )
 }
 
 /// Result of an AI action attempted by the engine.
@@ -187,6 +117,13 @@ impl ActionOutcome {
 /// Event emitted by the [`BridgeEngine`] for observation, UI and tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineEvent {
+    /// A physical, authorized short press for the external selector.
+    SelectorPress {
+        /// The sole receiver that owns the press.
+        rx_instance_id: String,
+        /// Verified identity behind the press.
+        tx_id: TxId,
+    },
     /// An AI action produced by the gesture recognizer was evaluated.
     Action {
         /// Requested action.
@@ -305,46 +242,13 @@ pub enum EngineEvent {
         /// Current telemetry of every connected slot that reported any.
         telemetry: Vec<TxTelemetry>,
     },
-    /// A press-to-consent request started: the next lower-button press on
-    /// this receiver grants consent instead of running an action.
-    PressToConsentStarted {
-        /// Receiver whose button must be pressed.
-        rx_instance_id: String,
-        /// Engine-clock time after which the request expires.
-        deadline_ms: u64,
-    },
-    /// A press-to-consent request could not start.
-    PressToConsentRefused {
-        /// Why.
-        refusal: ConsentRefusal,
-    },
-    /// A pending press-to-consent request ended without a consent.
-    PressToConsentCancelled {
-        /// Why.
-        reason: ConsentCancelReason,
-    },
-    /// A real lower-button press granted persistent receiver consent. The
-    /// press itself ran no action. The configuration changed and must be
-    /// saved by the caller.
-    ReceiverConsentGranted {
-        /// Receiver that was consented.
-        rx_instance_id: String,
-        /// What to tell the user about this press.
-        feedback: PressFeedback,
-    },
-    /// The user switched a consented receiver's button control on or off.
-    /// The configuration changed and must be saved by the caller.
+    /// The user switched a receiver's button control on or off. The
+    /// configuration changed and must be saved by the caller.
     ReceiverButtonControlChanged {
-        /// Receiver consent key.
+        /// Receiver key (see [`receiver_consent_key`]).
         receiver_key: String,
         /// New switch state.
         enabled: bool,
-    },
-    /// The user removed a receiver's consent. The configuration changed and
-    /// must be saved by the caller.
-    ReceiverConsentRevoked {
-        /// Receiver consent key.
-        receiver_key: String,
     },
     /// A listening start that could not be confirmed in time was observed
     /// to have succeeded shortly afterwards (see
@@ -379,21 +283,15 @@ impl EngineEvent {
             Self::Action { feedback, .. }
             | Self::GateDenied { feedback, .. }
             | Self::ButtonIgnored { feedback, .. }
-            | Self::ReceiverConsentGranted { feedback, .. }
             | Self::ListeningStartConfirmedLate { feedback, .. } => Some(feedback),
             _ => None,
         }
     }
 
-    /// True when the event changed the persisted configuration (receiver
-    /// consent or its switch), so the caller must save it.
+    /// True when the event changed the persisted configuration (a
+    /// receiver's switch), so the caller must save it.
     pub fn changes_persistent_config(&self) -> bool {
-        matches!(
-            self,
-            Self::ReceiverConsentGranted { .. }
-                | Self::ReceiverButtonControlChanged { .. }
-                | Self::ReceiverConsentRevoked { .. }
-        )
+        matches!(self, Self::ReceiverButtonControlChanged { .. })
     }
 }
 
@@ -410,6 +308,7 @@ pub struct BridgeEngine<T: ActionTarget, A: ReceiverAdapter> {
     gate: ModeGate,
     capabilities: CapabilityMatrix,
     short_press_verifier: Option<fn(&str) -> bool>,
+    selector_enabled: bool,
     recognizer: GestureRecognizer,
     guard: ListenGuard,
     connected_rx: BTreeSet<String>,
@@ -428,13 +327,8 @@ pub struct BridgeEngine<T: ActionTarget, A: ReceiverAdapter> {
     /// Read-only transmitter telemetry per receiver and slot. Never used for
     /// identity or attribution.
     telemetry_by_rx: BTreeMap<String, BTreeMap<TxSlot, TxTelemetry>>,
-    /// A press-to-consent request waiting for the real button press.
-    consent_pending: Option<PendingConsent>,
-    /// Receiver and event-clock time until which presses are ignored after a
-    /// consent press (see [`CONSENT_SETTLE_MS`]).
-    consent_settle: Option<(String, u64)>,
-    /// Latest time passed to [`BridgeEngine::tick`]. Listening sessions and
-    /// consent deadlines are measured on this clock only.
+    /// Latest time passed to [`BridgeEngine::tick`]. Listening sessions are
+    /// measured on this clock only.
     clock_ms: u64,
     /// Whether a listening stop was requested and could not be confirmed.
     stop_unconfirmed: bool,
@@ -461,6 +355,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             gate,
             capabilities: CapabilityMatrix::default(),
             short_press_verifier: None,
+            selector_enabled: false,
             recognizer,
             guard: ListenGuard::new(),
             connected_rx: BTreeSet::new(),
@@ -473,8 +368,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             receiver_info: BTreeMap::new(),
             rx_manual_bindings: BTreeMap::new(),
             telemetry_by_rx: BTreeMap::new(),
-            consent_pending: None,
-            consent_settle: None,
             clock_ms: 0,
             stop_unconfirmed: false,
             start_unconfirmed: None,
@@ -496,9 +389,101 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         self
     }
 
+    /// Route physical short presses to the independent selector.
+    pub fn enable_selector(&mut self) {
+        self.selector_enabled = true;
+        let _ = self.set_double_press_verified(false);
+    }
+
+    /// Revalidate the scope before a delayed selector or Dot action.
+    pub fn selector_can_act(&self, rx: &str, tx: &TxId) -> bool {
+        self.selector_enabled
+            && self.sole_receiver() == Some(rx)
+            && self.config.receiver_button_control(rx)
+            && self
+                .current_attribution_for_tx(rx, tx)
+                .is_some_and(|attribution| {
+                    self.gate
+                        .evaluate(
+                            &attribution,
+                            self.config.effective_mode(tx),
+                            &self.capabilities,
+                            &[Capability::LowerShortPress],
+                        )
+                        .is_allowed()
+                })
+    }
+
+    /// Run a press that the selector passed on to Skydive, for the `state`
+    /// the selector has just read with [`ActionTarget::state`]. From there on
+    /// it is the ordinary single press, decided from that one read: stop
+    /// listening, stop a task, start, or nothing with the reason.
+    pub fn selector_skydive(
+        &mut self,
+        rx: &str,
+        tx: &TxId,
+        state: T::State,
+        now: u64,
+    ) -> Option<EngineEvent> {
+        if !self.selector_can_act(rx, tx) {
+            return None;
+        }
+        self.clock_ms = self.clock_ms.max(now);
+        // A new press supersedes a start that is still waiting to be seen.
+        self.start_unconfirmed = None;
+        let (outcome, feedback) = self.toggle_listening_from(state, tx);
+        Some(EngineEvent::Action {
+            action: AiAction::ToggleSkydiveListening,
+            source: GestureSource::SinglePress,
+            tx_id: tx.clone(),
+            rx_instance_id: rx.to_string(),
+            at_ms: now,
+            outcome,
+            feedback,
+        })
+    }
+
+    /// Run a press that the selector passed on as an ordinary Skydive single
+    /// press ("Skydive only", and Skydive chosen in the picker). The state is
+    /// read here and the decision is the one a press gets without the
+    /// selector: start (launching Skydive first when it is not on screen),
+    /// stop listening, stop a task, or nothing with the reason.
+    pub fn selector_single_press(&mut self, rx: &str, tx: &TxId, now: u64) -> Option<EngineEvent> {
+        if !self.selector_can_act(rx, tx) {
+            return None;
+        }
+        self.clock_ms = self.clock_ms.max(now);
+        let (outcome, feedback) = self.execute_action(AiAction::ToggleSkydiveListening, tx);
+        Some(EngineEvent::Action {
+            action: AiAction::ToggleSkydiveListening,
+            source: GestureSource::SinglePress,
+            tx_id: tx.clone(),
+            rx_instance_id: rx.to_string(),
+            at_ms: now,
+            outcome,
+            feedback,
+        })
+    }
+
     /// Current configuration snapshot.
     pub fn config(&self) -> &AppConfig {
         &self.config
+    }
+
+    /// Store the selector configuration with the other local settings.
+    pub fn set_selector_settings(&mut self, settings: smb_core::config::SelectorSettings) {
+        self.config.selector = settings;
+    }
+
+    /// Store the look and place of the on-screen prompt with the other local
+    /// settings.
+    pub fn set_overlay_settings(&mut self, overlay: smb_core::config::OverlaySettings) {
+        self.config.overlay = overlay;
+    }
+
+    /// Store the display language preference with the other local settings.
+    pub fn set_language(&mut self, language: smb_core::i18n::LanguageSetting) {
+        self.config.language = language;
     }
 
     /// The receiver adapter.
@@ -583,6 +568,38 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             Err(error) => vec![EngineEvent::AdapterError {
                 message: error.to_string(),
             }],
+        }
+    }
+
+    /// Drain the adapter like [`BridgeEngine::poll`], but drop every button
+    /// event in it instead of acting on it. Returns the events of everything
+    /// else and the number of button events dropped.
+    ///
+    /// For the moment right after an action that kept the caller waiting for
+    /// a long time (Skydive being opened from nothing): a press made while
+    /// nothing seemed to happen must not be carried out afterwards, where it
+    /// would stop the listening that has just started. Connections,
+    /// telemetry and everything else are processed as usual.
+    pub fn poll_discarding_buttons(&mut self) -> (Vec<EngineEvent>, usize) {
+        match self.adapter.drain_events() {
+            Ok(events) => {
+                let mut out = Vec::new();
+                let mut dropped = 0;
+                for event in events {
+                    if matches!(event, AdapterEvent::Button(_)) {
+                        dropped += 1;
+                    } else {
+                        out.extend(self.handle_adapter_event(event));
+                    }
+                }
+                (out, dropped)
+            }
+            Err(error) => (
+                vec![EngineEvent::AdapterError {
+                    message: error.to_string(),
+                }],
+                0,
+            ),
         }
     }
 
@@ -692,6 +709,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
     /// 設定値も更新し、能力マトリクスとジェスチャー認識器へ即時反映する。
     /// 未確認へ戻すときは保留中の二連続押下を取り消す。
     pub fn set_double_press_verified(&mut self, verified: bool) -> Vec<EngineEvent> {
+        let verified = verified && !self.selector_enabled;
         self.config.double_press_verified = verified;
         self.set_capability(
             Capability::LowerDoublePress,
@@ -798,14 +816,23 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             })
             .filter(|cleaned| !cleaned.is_empty());
         if let TxId::ReceiverScope(key) = tx_id {
-            // The receiver consent owns the name; no per-TX profile is made.
-            return match self.config.receiver_consents.get_mut(key) {
-                Some(consent) if consent.display_name != sanitized => {
-                    consent.display_name = sanitized;
-                    true
-                }
-                _ => false,
-            };
+            // The receiver's record owns the name; no per-TX profile is
+            // made. A receiver without a record gets one (with its switch
+            // on, as it was) only when there is a name to store.
+            let current = self
+                .config
+                .receiver_consents
+                .get(key)
+                .and_then(|record| record.display_name.clone());
+            if current == sanitized {
+                return false;
+            }
+            self.config
+                .receiver_consents
+                .entry(key.clone())
+                .or_default()
+                .display_name = sanitized;
+            return true;
         }
         let profile = self.config.tx_profile_mut(tx_id);
         if profile.display_name == sanitized {
@@ -910,12 +937,17 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         rx_instance_id: &str,
         label: &str,
     ) -> Result<TxId, String> {
-        if receiver_requires_hid_consent(rx_instance_id) {
-            return Err("この DJI 互換受信機では、下ボタンを押して許可してください".to_string());
+        if receiver_is_hid_only(rx_instance_id) {
+            return Err(tr!(
+                "この DJI 互換受信機では、マイクの手動登録は使いません（下ボタンは受信機単位でそのまま使えます）",
+                "Manual mic registration isn't used on this DJI-compatible receiver (its lower button works per receiver as it is)"
+            )
+            .to_string());
         }
         if self.connected_rx.len() != 1 || !self.connected_rx.contains(rx_instance_id) {
-            return Err(format!(
+            return Err(trf!(
                 "受信機（RX）が1台だけ接続されている状態でのみ RX 単位の手動登録ができます（接続 RX 数: {}）",
+                "Per-receiver manual registration works only while exactly one receiver is connected (receivers connected: {})",
                 self.connected_rx.len()
             ));
         }
@@ -925,7 +957,10 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             .any(|observation| observation.rx_instance_id == rx_instance_id)
         {
             return Err(
-                "送信機(TX)の観測データを受信しているため、RX 単位の手動登録は不要です".to_string(),
+                tr!(
+                    "送信機(TX)の観測データを受信しているため、RX 単位の手動登録は不要です",
+                    "Transmitter data is being received, so per-receiver manual registration isn't needed"
+                ).to_string(),
             );
         }
         let label = label.trim();
@@ -996,6 +1031,9 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         let Some(rx_instance_id) = self.connected_rx.iter().next() else {
             return false;
         };
+        if self.selector_enabled && !self.config.receiver_button_control(rx_instance_id) {
+            return false;
+        }
         let attribution = self.attribution_for_rx_level(rx_instance_id);
         let TxAttribution::Verified { tx_id, .. } = &attribution else {
             return false;
@@ -1013,20 +1051,13 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
 
     /// Let the gesture recognizer close expired double-tap windows.
     ///
-    /// Also advances the engine clock, expires a pending press-to-consent
-    /// request and enforces the PC-side listening time limit.
+    /// Also advances the engine clock and enforces the PC-side listening
+    /// time limit.
     pub fn tick(&mut self, now_ms: u64) -> Vec<EngineEvent> {
         self.clock_ms = self.clock_ms.max(now_ms);
         let outputs = self.recognizer.tick(now_ms);
         let mut events = Vec::new();
         self.dispatch_outputs(outputs, &mut events);
-        if self
-            .consent_pending
-            .as_ref()
-            .is_some_and(|pending| self.clock_ms >= pending.deadline_ms)
-        {
-            events.extend(self.end_pending_consent(ConsentCancelReason::TimedOut));
-        }
         let max_listening_ms = self.config.max_listening_ms();
         if let Some(guard_event) =
             self.guard
@@ -1072,7 +1103,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         // Whatever is listening after a sleep is not taken to be a start
         // issued before it.
         self.start_unconfirmed = None;
-        events.extend(self.end_pending_consent(ConsentCancelReason::SleepResume));
         let guard_event = self
             .guard
             .on_trigger(GuardTrigger::SystemResume, &mut self.target);
@@ -1093,7 +1123,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 count: cancelled,
             });
         }
-        events.extend(self.end_pending_consent(ConsentCancelReason::SleepResume));
         events
     }
 
@@ -1108,7 +1137,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 count: cancelled,
             });
         }
-        events.extend(self.end_pending_consent(ConsentCancelReason::AppExit));
         let guard_event = self
             .guard
             .on_trigger(GuardTrigger::AppExit, &mut self.target);
@@ -1155,7 +1183,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 self.stop_unconfirmed = false;
                 return Some(EngineEvent::ListeningStartConfirmedLate {
                     tx_id,
-                    feedback: PressFeedback::done(LISTENING_STARTED_MESSAGE_JA),
+                    feedback: PressFeedback::done(listening_started_message_ja()),
                 });
             }
         }
@@ -1199,21 +1227,18 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
     /// Process one raw button event.
     pub fn handle_button(&mut self, raw: RawButtonEvent) -> Vec<EngineEvent> {
         let mut events = Vec::new();
-        if let Some(consent_events) = self.try_consume_consent_press(&raw) {
-            return consent_events;
-        }
-        if let Some((rx_instance_id, until_ms)) = &self.consent_settle {
-            if raw.timestamp_ms >= *until_ms {
-                self.consent_settle = None;
-            } else if raw.button == ButtonKind::LowerLink && raw.rx_instance_id == *rx_instance_id {
-                events.push(EngineEvent::ButtonIgnored {
-                    rx_instance_id: raw.rx_instance_id.clone(),
-                    button: raw.button,
-                    action: raw.action,
-                    feedback: PressFeedback::nothing_done(NoActionReason::ConsentJustGranted),
-                });
-                return events;
-            }
+        if self.selector_enabled
+            && raw.button.can_trigger_ai()
+            && (raw.evidence != EventEvidence::Hid
+                || raw.tx_slot.is_some()
+                || raw.action != RawButtonAction::ShortPress)
+        {
+            return vec![EngineEvent::ButtonIgnored {
+                rx_instance_id: raw.rx_instance_id,
+                button: raw.button,
+                action: raw.action,
+                feedback: PressFeedback::nothing_done(NoActionReason::UnsupportedButton),
+            }];
         }
         let attribution = self.attribution_for_raw(&raw);
         let normalized = NormalizedButtonEvent {
@@ -1295,8 +1320,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             }
             events.push(EngineEvent::ManualBindingsRevoked { count: revoked });
         }
-        // The set of receivers changed while a consent press was awaited.
-        events.extend(self.end_pending_consent(ConsentCancelReason::TopologyChanged));
         self.telemetry_by_rx.remove(&rx_instance_id);
         self.connected_rx.insert(rx_instance_id.clone());
         events.extend(self.refresh_short_press_capability());
@@ -1336,7 +1359,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             }
             events.push(EngineEvent::ManualBindingsRevoked { count: 1 });
         }
-        events.extend(self.end_pending_consent(ConsentCancelReason::TopologyChanged));
         self.telemetry_by_rx.remove(rx_instance_id);
         self.connected_rx.remove(rx_instance_id);
         events.extend(self.refresh_short_press_capability());
@@ -1464,8 +1486,8 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 count: revoked_bindings,
             });
         }
-        // The receiver-scope identity (persistent consent) applies only while
-        // no transmitter is observed. The consent record itself is kept; only
+        // The receiver-scope identity applies only while no transmitter is
+        // observed. The receiver's stored switch is kept as it is; only
         // gestures and a listening session started under that identity end,
         // because its button press could no longer stop the session.
         for rx_instance_id in &rx_with_observations {
@@ -1514,11 +1536,15 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 reason: "receiver instance is not connected".to_string(),
             };
         }
-        if receiver_requires_hid_consent(&raw.rx_instance_id)
+        if receiver_is_hid_only(&raw.rx_instance_id)
             && (raw.evidence != EventEvidence::Hid || raw.tx_slot.is_some())
         {
             return TxAttribution::Unknown {
-                reason: "DJI 互換受信機では RX 単位の HID 入力だけを使用します".to_string(),
+                reason: tr!(
+                    "DJI 互換受信機では RX 単位の HID 入力だけを使用します",
+                    "DJI-compatible receivers use only receiver-level HID input"
+                )
+                .to_string(),
             };
         }
         let Some(slot) = raw.tx_slot else {
@@ -1546,63 +1572,76 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
     ///
     /// * Exactly one receiver and exactly one verified transmitter with a
     ///   full-length (14 character) hardware serial -> `Verified(HardwareSerial)`.
-    /// * Zero transmitter observations and a persistent receiver consent ->
-    ///   `Verified(ReceiverScope)` (whether it may act is the consent switch).
-    /// * Zero transmitter observations -> explicit receiver-level manual
-    ///   binding, if present -> `Verified(ManualBinding)`.
-    /// * Anything else (no observation and no binding, several transmitters,
-    ///   several receivers, ambiguous resolver result, short serial) ->
-    ///   `Ambiguous`.
+    /// * Zero transmitter observations and an explicit receiver-level manual
+    ///   binding -> `Verified(ManualBinding)`.
+    /// * Zero transmitter observations otherwise -> `Verified(ReceiverScope)`.
+    ///   No permission step comes first; whether the press may act is the
+    ///   receiver's switch, which is on unless the user turned it off.
+    /// * Anything else (several transmitters, several receivers, ambiguous
+    ///   resolver result, short serial) -> `Ambiguous`.
     fn attribution_for_rx_level(&self, rx_instance_id: &str) -> TxAttribution {
         if self.connected_rx.len() != 1 || !self.connected_rx.contains(rx_instance_id) {
             return TxAttribution::Ambiguous {
-                reason: format!(
+                reason: trf!(
                     "受信機（RX）が {} 台接続されているため、TX を特定できず無効化しました",
+                    "Disabled because the transmitter can't be identified (receivers connected: {})",
                     self.connected_rx.len()
                 ),
             };
         }
         if self.observations.is_empty() {
-            // Persistent receiver consent: the press is attributed to the
-            // receiver scope without claiming a transmitter identity. Whether
-            // it may act is decided by the consent switch (the mode gate sees
-            // it through `AppConfig::effective_mode`).
-            if self.config.receiver_consent(rx_instance_id).is_some() {
-                if let Some(tx_id) = TxId::receiver_scope(rx_instance_id) {
+            // A manual registration made in this session is the more
+            // specific statement, so it comes first.
+            if !receiver_is_hid_only(rx_instance_id) {
+                if let Some(tx_id) = self.rx_manual_bindings.get(rx_instance_id) {
                     return TxAttribution::Verified {
-                        tx_id,
-                        reason:
-                            "受信機単位の許可（同じ受信機につながった全マイクの下ボタンが対象）"
-                                .to_string(),
+                        tx_id: tx_id.clone(),
+                        reason: tr!(
+                            "ゼロドライバ HID 単体運用の RX 単位手動登録",
+                            "Per-receiver manual registration for driverless HID-only use"
+                        )
+                        .to_string(),
                     };
                 }
             }
-            if receiver_requires_hid_consent(rx_instance_id) {
-                return TxAttribution::Unknown {
-                    reason: "DJI 互換受信機の下ボタン操作は未許可です".to_string(),
-                };
-            }
-            return match self.rx_manual_bindings.get(rx_instance_id) {
+            // Otherwise the press belongs to the receiver: it is attributed
+            // to the receiver scope without claiming a transmitter identity.
+            // No permission step comes before this. Whether the press may
+            // act is decided by the receiver's switch (the mode gate sees it
+            // through `AppConfig::effective_mode`), and by the capability
+            // check, which stays as it was.
+            return match TxId::receiver_scope(rx_instance_id) {
                 Some(tx_id) => TxAttribution::Verified {
-                    tx_id: tx_id.clone(),
-                    reason: "ゼロドライバ HID 単体運用の RX 単位手動登録".to_string(),
+                    tx_id,
+                    reason: tr!(
+                        "受信機単位（同じ受信機につながった全マイクの下ボタンが対象）",
+                        "Per receiver (covers the lower button of every mic on this receiver)"
+                    )
+                    .to_string(),
                 },
                 None => TxAttribution::Ambiguous {
-                    reason: "送信機(TX)の観測がなく、HID 単体運用の手動登録もありません（無効化しました）"
-                        .to_string(),
+                    reason: tr!(
+                        "受信機を特定できないため無効化しました",
+                        "Disabled because the receiver can't be identified"
+                    )
+                    .to_string(),
                 },
             };
         }
-        if receiver_requires_hid_consent(rx_instance_id) {
+        if receiver_is_hid_only(rx_instance_id) {
             return TxAttribution::Ambiguous {
-                reason: "送信機を観測しているため DJI 互換受信機の RX 単位の操作を抑止しました"
+                reason: tr!(
+                    "送信機を観測しているため DJI 互換受信機の RX 単位の操作を抑止しました",
+                    "Receiver-level control was blocked on this DJI-compatible receiver because a transmitter is observed"
+                )
                     .to_string(),
             };
         }
         if self.observations.len() > 1 {
             return TxAttribution::Ambiguous {
-                reason: format!(
+                reason: trf!(
                     "送信機(TX)が {} 台接続されているため、TX 別根拠のない RX 単位の HID イベントは無効化しました",
+                    "{} transmitters are connected, so receiver-level HID events that can't be tied to one transmitter were disabled",
                     self.observations.len()
                 ),
             };
@@ -1610,7 +1649,10 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         let observation = &self.observations[0];
         if observation.rx_instance_id != rx_instance_id {
             return TxAttribution::Ambiguous {
-                reason: "接続中の RX と送信機(TX)観測の RX が一致しないため無効化しました"
+                reason: tr!(
+                    "接続中の RX と送信機(TX)観測の RX が一致しないため無効化しました",
+                    "Disabled because the connected receiver doesn't match the receiver that reported the transmitter"
+                )
                     .to_string(),
             };
         }
@@ -1627,8 +1669,9 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                     TxAttribution::Verified { tx_id, reason }
                 }
                 other => TxAttribution::Ambiguous {
-                    reason: format!(
-                        "TX の個体IDを 14 文字シリアルとして確認できないため無効化しました: {other:?}"
+                    reason: trf!(
+                        "TX の個体IDを 14 文字シリアルとして確認できないため無効化しました: {other:?}",
+                        "Disabled because the transmitter's ID couldn't be verified as a 14-character serial: {other:?}"
                     ),
                 },
             },
@@ -1641,7 +1684,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         rx_instance_id: &str,
         tx_id: &TxId,
     ) -> Option<TxAttribution> {
-        if receiver_requires_hid_consent(rx_instance_id) {
+        if receiver_is_hid_only(rx_instance_id) {
             let attribution = self.attribution_for_rx_level(rx_instance_id);
             return (attribution.tx_id() == Some(tx_id)).then_some(attribution);
         }
@@ -1698,6 +1741,35 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                         .evaluate(&attribution, mode, &self.capabilities, &required)
                     {
                         GateDecision::Allowed { .. } => {
+                            if self.selector_enabled {
+                                if self.selector_can_act(&output.rx_instance_id, &output.tx_id) {
+                                    events.push(EngineEvent::SelectorPress {
+                                        rx_instance_id: output.rx_instance_id,
+                                        tx_id: output.tx_id,
+                                    });
+                                    continue;
+                                }
+                                // The selector works per receiver: with
+                                // that receiver's switch off it does
+                                // nothing, and otherwise the press no
+                                // longer belongs to the single receiver.
+                                let reason = if self
+                                    .config
+                                    .receiver_button_control(&output.rx_instance_id)
+                                {
+                                    NoActionReason::AttributionLost
+                                } else {
+                                    NoActionReason::ButtonControlOff
+                                };
+                                events.push(EngineEvent::GateDenied {
+                                    rx_instance_id: output.rx_instance_id,
+                                    button: ButtonKind::LowerLink,
+                                    action: RawButtonAction::ShortPress,
+                                    denial: GateDenial::AttributionNotVerified,
+                                    feedback: PressFeedback::nothing_done(reason),
+                                });
+                                continue;
+                            }
                             self.execute_action(output.action, &output.tx_id)
                         }
                         GateDecision::Denied(denial) => {
@@ -1732,59 +1804,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         match action {
             AiAction::ToggleSkydiveListening => {
                 let state = self.target.state();
-                let plan = plan_single_press(
-                    self.target.listening_state(state),
-                    self.target.is_task_running(state),
-                    self.config.smart_single_press,
-                );
-                match plan {
-                    PressPlan::StopTask | PressPlan::StopListening => {
-                        let (observed, result) = self
-                            .target
-                            .stop_from_single_press(state, self.config.smart_single_press);
-                        if self.target.is_task_running(observed) {
-                            Self::task_stop_outcome(result)
-                        } else {
-                            self.listening_stop_outcome(result)
-                        }
-                    }
-                    PressPlan::StartListening => match self.target.start_listening() {
-                        TargetResult::Confirmed => {
-                            self.guard
-                                .note_listening_started_at(tx_id.clone(), self.clock_ms);
-                            self.stop_unconfirmed = false;
-                            (
-                                ActionOutcome::ListeningStarted,
-                                PressFeedback::done(LISTENING_STARTED_MESSAGE_JA),
-                            )
-                        }
-                        TargetResult::Unconfirmed(detail) => {
-                            // The start was issued. If listening is observed
-                            // on soon, it is this start (see
-                            // `note_listening_observed`).
-                            self.start_unconfirmed = Some((tx_id.clone(), self.clock_ms));
-                            (
-                                ActionOutcome::Unconfirmed(detail),
-                                PressFeedback::warning(
-                                    "Skydive の聞き取り開始を確認できませんでした。Skydive の画面を確認してください",
-                                ),
-                            )
-                        }
-                        // The target refused before doing anything: say so,
-                        // with a reason (the caller may narrow it down).
-                        TargetResult::Rejected(detail) => (
-                            ActionOutcome::Unconfirmed(format!("rejected: {detail}")),
-                            PressFeedback::nothing_done(NoActionReason::TargetRefused),
-                        ),
-                    },
-                    // Unknown は必ず無操作（推測しない）。
-                    PressPlan::Nothing(reason) => (
-                        ActionOutcome::Skipped(
-                            "Skydive listening state is unknown; toggle not attempted".to_string(),
-                        ),
-                        PressFeedback::nothing_done(reason),
-                    ),
-                }
+                self.toggle_listening_from(state, tx_id)
             }
             AiAction::StopSkydiveTask => {
                 let state = self.target.state();
@@ -1802,6 +1822,68 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         }
     }
 
+    /// The single press, decided from `state` as it was just read.
+    fn toggle_listening_from(
+        &mut self,
+        state: T::State,
+        tx_id: &TxId,
+    ) -> (ActionOutcome, PressFeedback) {
+        let plan = plan_single_press(
+            self.target.listening_state(state),
+            self.target.is_task_running(state),
+            self.config.smart_single_press,
+        );
+        match plan {
+            PressPlan::StopTask | PressPlan::StopListening => self.stop_with_press(state),
+            PressPlan::StartListening => self.start_listening_for(tx_id),
+            // Unknown は必ず無操作（推測しない）。
+            PressPlan::Nothing(reason) => (
+                ActionOutcome::Skipped(
+                    "Skydive listening state is unknown; toggle not attempted".to_string(),
+                ),
+                PressFeedback::nothing_done(reason),
+            ),
+        }
+    }
+
+    fn stop_with_press(&mut self, state: T::State) -> (ActionOutcome, PressFeedback) {
+        let (observed, result) = self
+            .target
+            .stop_from_single_press(state, self.config.smart_single_press);
+        if self.target.is_task_running(observed) {
+            Self::task_stop_outcome(result)
+        } else {
+            self.listening_stop_outcome(result)
+        }
+    }
+
+    fn start_listening_for(&mut self, tx_id: &TxId) -> (ActionOutcome, PressFeedback) {
+        match self.target.start_listening() {
+            TargetResult::Confirmed => {
+                self.guard
+                    .note_listening_started_at(tx_id.clone(), self.clock_ms);
+                self.stop_unconfirmed = false;
+                (
+                    ActionOutcome::ListeningStarted,
+                    PressFeedback::done(listening_started_message_ja()),
+                )
+            }
+            TargetResult::Unconfirmed(detail) => {
+                self.start_unconfirmed = Some((tx_id.clone(), self.clock_ms));
+                (ActionOutcome::Unconfirmed(detail), PressFeedback::warning(
+                    tr!(
+                        "Skydive の聞き取り開始を確認できませんでした。Skydive の画面を確認してください",
+                        "Couldn't confirm that Skydive started listening. Check the Skydive window"
+                    )
+                ))
+            }
+            TargetResult::Rejected(detail) => (
+                ActionOutcome::Unconfirmed(format!("rejected: {detail}")),
+                PressFeedback::nothing_done(NoActionReason::TargetRefused),
+            ),
+        }
+    }
+
     fn run_stop_task(&mut self) -> (ActionOutcome, PressFeedback) {
         Self::task_stop_outcome(self.target.stop_task())
     }
@@ -1813,7 +1895,10 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 self.stop_unconfirmed = false;
                 (
                     ActionOutcome::ListeningStopped,
-                    PressFeedback::done("Skydive の聞き取りを止めました"),
+                    PressFeedback::done(tr!(
+                        "Skydive の聞き取りを止めました",
+                        "Skydive stopped listening"
+                    )),
                 )
             }
             TargetResult::Unconfirmed(detail) => {
@@ -1821,7 +1906,10 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 (
                     ActionOutcome::Unconfirmed(detail),
                     PressFeedback::warning(
-                        "Skydive の聞き取り停止を確認できませんでした。Skydive の画面を確認してください",
+                        tr!(
+                            "Skydive の聞き取り停止を確認できませんでした。Skydive の画面を確認してください",
+                            "Couldn't confirm that Skydive stopped listening. Check the Skydive window"
+                        ),
                     ),
                 )
             }
@@ -1836,13 +1924,14 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         match result {
             TargetResult::Confirmed => (
                 ActionOutcome::TaskStopped,
-                PressFeedback::done("Skydive の作業を止めました"),
+                PressFeedback::done(tr!("Skydive の作業を止めました", "Skydive task stopped")),
             ),
             TargetResult::Unconfirmed(detail) => (
                 ActionOutcome::Unconfirmed(detail),
-                PressFeedback::warning(
+                PressFeedback::warning(tr!(
                     "Skydive の作業停止を確認できませんでした。Skydive の画面を確認してください",
-                ),
+                    "Couldn't confirm that the Skydive task stopped. Check the Skydive window"
+                )),
             ),
             TargetResult::Rejected(detail) => (
                 ActionOutcome::Unconfirmed(format!("rejected: {detail}")),
@@ -1852,7 +1941,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
     }
 
     // -----------------------------------------------------------------
-    // Receiver consent, telemetry, status
+    // Receiver switch, telemetry, status
     // -----------------------------------------------------------------
 
     /// Wrap a guard event and keep the "stop not confirmed" alert in step
@@ -1885,7 +1974,9 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                 {
                     NoActionReason::AmbiguousTransmitter
                 } else {
-                    NoActionReason::NeedsConsent
+                    // A press that reached this point without an observed
+                    // transmitter lost the receiver it was attributed to.
+                    NoActionReason::AttributionLost
                 }
             }
         }
@@ -1907,13 +1998,11 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
 
     /// Whether a lower-button press arriving right now could be acted on,
     /// judged from the receiver side only (master switch, receiver count,
-    /// consent / attribution, capability). The Skydive state is not looked
+    /// attribution, the receiver's switch, capability). The Skydive state is
+    /// not looked
     /// at; combine with it through
     /// [`smb_core::status::derive_bridge_status`].
     pub fn press_readiness(&self) -> PressReadiness {
-        if self.consent_pending.is_some() {
-            return PressReadiness::ConsentPending;
-        }
         if !self.gate.is_master_enabled() {
             return PressReadiness::Paused;
         }
@@ -1942,7 +2031,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
                     NoActionReason::ButtonControlOff => PressReadiness::ButtonControlOff,
                     NoActionReason::CapabilityUnverified => PressReadiness::CapabilityUnverified,
                     NoActionReason::MultipleReceivers => PressReadiness::MultipleReceivers,
-                    NoActionReason::NeedsConsent => PressReadiness::NeedsConsent,
                     _ => PressReadiness::AmbiguousTransmitter,
                 }
             }
@@ -1991,132 +2079,19 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
             .unwrap_or_default()
     }
 
-    /// The pending press-to-consent request, if one is waiting.
-    pub fn press_to_consent_pending(&self) -> Option<&PendingConsent> {
-        self.consent_pending.as_ref()
-    }
-
-    /// Whether the receiver has a consent record with button control on.
+    /// Whether the receiver's button control switch is on (it is on unless
+    /// the user turned it off).
     pub fn receiver_button_control(&self, rx_instance_id: &str) -> bool {
         self.config.receiver_button_control(rx_instance_id)
     }
 
-    /// Start waiting for the real lower-button press that grants persistent
-    /// consent for the single connected receiver.
+    /// Switch a receiver's button control on or off (the user-facing
+    /// "下ボタンで操作する" switch).
     ///
-    /// Presses already queued in the adapter are processed normally first,
-    /// so only a press made after this call can count. The request is refused
-    /// ([`EngineEvent::PressToConsentRefused`]) unless exactly one receiver is
-    /// connected, its short press is a verified capability and no individual
-    /// transmitter is observed. It expires
-    /// after [`PRESS_TO_CONSENT_TIMEOUT_MS`] and ends on any receiver
-    /// connect/disconnect, on suspend/resume and on exit.
-    ///
-    /// `now_ms` is the engine clock (same as [`BridgeEngine::tick`]);
-    /// `consent_unix_ms` is the wall-clock time stored with the consent.
-    pub fn begin_press_to_consent(
-        &mut self,
-        now_ms: u64,
-        consent_unix_ms: u64,
-    ) -> Vec<EngineEvent> {
-        self.clock_ms = self.clock_ms.max(now_ms);
-        let mut events = self.poll();
-        let refusal = if self.connected_rx.is_empty() {
-            Some(ConsentRefusal::NoReceiver)
-        } else if self.connected_rx.len() > 1 {
-            Some(ConsentRefusal::MultipleReceivers)
-        } else if !self.capabilities.is_verified(Capability::LowerShortPress) {
-            Some(ConsentRefusal::CapabilityUnverified)
-        } else if !self.observations.is_empty() {
-            Some(ConsentRefusal::TransmittersVisible)
-        } else {
-            None
-        };
-        if let Some(refusal) = refusal {
-            events.push(EngineEvent::PressToConsentRefused { refusal });
-            return events;
-        }
-        let Some(rx_instance_id) = self.sole_receiver().map(str::to_string) else {
-            events.push(EngineEvent::PressToConsentRefused {
-                refusal: ConsentRefusal::NoReceiver,
-            });
-            return events;
-        };
-        let deadline_ms = self.clock_ms.saturating_add(PRESS_TO_CONSENT_TIMEOUT_MS);
-        self.consent_pending = Some(PendingConsent {
-            rx_instance_id: rx_instance_id.clone(),
-            deadline_ms,
-            consent_unix_ms,
-        });
-        events.push(EngineEvent::PressToConsentStarted {
-            rx_instance_id,
-            deadline_ms,
-        });
-        events
-    }
-
-    /// Cancel a pending press-to-consent request (user action).
-    pub fn cancel_press_to_consent(&mut self) -> Vec<EngineEvent> {
-        self.end_pending_consent(ConsentCancelReason::UserCancelled)
-    }
-
-    fn end_pending_consent(&mut self, reason: ConsentCancelReason) -> Vec<EngineEvent> {
-        if self.consent_pending.take().is_some() {
-            vec![EngineEvent::PressToConsentCancelled { reason }]
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// If a consent press is awaited and `raw` is that press, grant the
-    /// consent and return the events. The press never reaches the gesture
-    /// recognizer, so it cannot run an action.
-    fn try_consume_consent_press(&mut self, raw: &RawButtonEvent) -> Option<Vec<EngineEvent>> {
-        let pending = self.consent_pending.as_ref()?;
-        let is_consent_press = raw.button == ButtonKind::LowerLink
-            && matches!(
-                raw.action,
-                RawButtonAction::ShortPress | RawButtonAction::Press
-            )
-            && raw.rx_instance_id == pending.rx_instance_id
-            && (!receiver_requires_hid_consent(&raw.rx_instance_id)
-                || (raw.evidence == EventEvidence::Hid && raw.tx_slot.is_none()));
-        if !is_consent_press {
-            return None;
-        }
-        // Re-check at press time: still exactly this one receiver, and still
-        // no individually observed transmitter.
-        if self.sole_receiver() != Some(raw.rx_instance_id.as_str())
-            || !self.observations.is_empty()
-        {
-            return Some(self.end_pending_consent(ConsentCancelReason::TopologyChanged));
-        }
-        let pending = self.consent_pending.take()?;
-        if !self
-            .config
-            .grant_receiver_consent(&pending.rx_instance_id, pending.consent_unix_ms)
-        {
-            return Some(vec![EngineEvent::PressToConsentCancelled {
-                reason: ConsentCancelReason::TopologyChanged,
-            }]);
-        }
-        self.consent_settle = Some((
-            pending.rx_instance_id.clone(),
-            raw.timestamp_ms.saturating_add(CONSENT_SETTLE_MS),
-        ));
-        Some(vec![EngineEvent::ReceiverConsentGranted {
-            rx_instance_id: pending.rx_instance_id,
-            feedback: PressFeedback::consent_granted(),
-        }])
-    }
-
-    /// Switch a consented receiver's button control on or off (the
-    /// user-facing "下ボタンで Skydive を操作" switch).
-    ///
-    /// `receiver` is a receiver instance id or consent key. Nothing happens
-    /// for a receiver without a consent record: the switch can never create a
-    /// consent. Switching off cancels pending gestures of that receiver and
-    /// lets the listening guard stop a session it started.
+    /// `receiver` is a receiver instance id or receiver key. A receiver that
+    /// has no record yet is on, so switching it off creates its record.
+    /// Switching off cancels pending gestures of that receiver and lets the
+    /// listening guard stop a session it started.
     pub fn set_receiver_button_control(
         &mut self,
         receiver: &str,
@@ -2125,12 +2100,7 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         let Some(receiver_key) = receiver_consent_key(receiver) else {
             return Vec::new();
         };
-        let current = self
-            .config
-            .receiver_consents
-            .get(&receiver_key)
-            .map(|consent| consent.button_control);
-        if current.is_none() || current == Some(enabled) {
+        if self.config.receiver_button_control(&receiver_key) == enabled {
             return Vec::new();
         }
         self.config
@@ -2142,22 +2112,6 @@ impl<T: ActionTarget, A: ReceiverAdapter> BridgeEngine<T, A> {
         if !enabled {
             events.extend(self.release_receiver_scope(&receiver_key));
         }
-        events
-    }
-
-    /// Remove a receiver's consent record (explicit user action). A new
-    /// press-to-consent is needed before its button can act again.
-    pub fn revoke_receiver_consent(&mut self, receiver: &str) -> Vec<EngineEvent> {
-        let Some(receiver_key) = receiver_consent_key(receiver) else {
-            return Vec::new();
-        };
-        if !self.config.revoke_receiver_consent(&receiver_key) {
-            return Vec::new();
-        }
-        let mut events = vec![EngineEvent::ReceiverConsentRevoked {
-            receiver_key: receiver_key.clone(),
-        }];
-        events.extend(self.release_receiver_scope(&receiver_key));
         events
     }
 

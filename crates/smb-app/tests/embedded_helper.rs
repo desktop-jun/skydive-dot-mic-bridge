@@ -1,5 +1,5 @@
-//! Integration tests for the embedded helper mode of the real `smb-app.exe`
-//! binary: `smb-app.exe --skydive-helper --pipe <name> --parent-pid <pid> --token <token>`.
+//! Integration tests for the embedded helper mode of the real `skydive-dot-mic-bridge.exe`
+//! binary: `skydive-dot-mic-bridge.exe --skydive-helper --pipe <name> --parent-pid <pid> --token <token>`.
 //!
 //! Only the link itself is exercised, non-elevated and with no GUI: `ping`,
 //! the token handshake, `shutdown` and orphan-free exit, plus the argument
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use smb_skydive::helper_backend::SELF_HELPER_FLAG;
 use smb_skydive::helper_ipc::{HelperCall, HelperIpcError, HelperPipeServer, HelperReply};
 
-const APP_EXE: &str = env!("CARGO_BIN_EXE_smb-app");
+const APP_EXE: &str = env!("CARGO_BIN_EXE_skydive-dot-mic-bridge");
 
 fn spawn_embedded_helper(pipe: &str, parent_pid: u32, token: &str) -> Child {
     Command::new(APP_EXE)
@@ -194,7 +194,7 @@ fn run_bad_arguments(args: &[&str]) -> i32 {
 
 #[test]
 fn embedded_helper_exits_with_code_2_on_unknown_missing_or_duplicate_arguments() {
-    let pipe = r"\\.\pipe\smb-skydive-helper-argtest";
+    let pipe = r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-argtest";
     let token = "a".repeat(64);
 
     // No arguments at all after the flag.

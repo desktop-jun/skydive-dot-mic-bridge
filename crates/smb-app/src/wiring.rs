@@ -10,11 +10,13 @@ use std::sync::Arc;
 
 use smb_core::config::AppConfig;
 use smb_core::safety::AllowlistedCommandFrame;
+use smb_core::trf;
 use smb_core::volume_suppression::VolumeSuppressionGate;
 use smb_dji::adapter::{
     AdapterError, AdapterEvent, EventWaker, MockReceiverAdapter, ReceiverAdapter,
 };
 use smb_dji::live::LiveReceiverAdapter;
+use smb_skydive::app_launch::WindowsSkydiveAppLauncher;
 use smb_skydive::controller::{ExecutionMode, SkydiveController};
 use smb_skydive::helper_backend::HelperBackedSkydiveUi;
 use smb_skydive::shortcut::WindowsShortcutSender;
@@ -40,22 +42,47 @@ pub struct GuiSetup {
     pub autostart_enabled: bool,
 }
 
+/// The language Windows is displayed in for this user.
+pub fn system_language() -> smb_core::i18n::Language {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // SAFETY: the function takes no arguments and only reads a user setting.
+    smb_core::i18n::Language::from_windows_langid(unsafe { GetUserDefaultUILanguage() })
+}
+
+/// Display all text in the language chosen by `setting` from now on.
+///
+/// Only the application's own start-up and its window call this. Tests use
+/// [`smb_core::i18n::with_language`] instead.
+pub fn apply_language(setting: smb_core::i18n::LanguageSetting) {
+    smb_core::i18n::set_language(setting.resolve(system_language()));
+}
+
 /// 設定と自動起動状態を読み取り専用で読み込み、GUI ワーカー起動の準備をする.
 ///
 /// レジストリの書き込み・ドライバー操作・オーディオ設定変更は行わない。
 pub fn prepare_gui() -> Result<GuiSetup, String> {
     let config_path = storage::default_config_path();
     let loaded = storage::load_config(&config_path);
-    let autostart = WindowsAutoStart::for_current_exe()
-        .map_err(|err| format!("自動起動バックエンドの初期化に失敗しました: {err}"))?;
-    let autostart_enabled = autostart
-        .is_enabled()
-        .map_err(|err| format!("自動起動設定の読み取りに失敗しました: {err}"))?;
+    let autostart = WindowsAutoStart::for_current_exe().map_err(|err| {
+        trf!(
+            "自動起動バックエンドの初期化に失敗しました: {err}",
+            "Couldn't initialize Start with Windows: {err}"
+        )
+    })?;
+    let autostart_enabled = autostart.is_enabled().map_err(|err| {
+        trf!(
+            "自動起動設定の読み取りに失敗しました: {err}",
+            "Couldn't read the Start with Windows setting: {err}"
+        )
+    })?;
     let mut config = loaded.config;
-    // 操作の ON/OFF は「下ボタンで Skydive を操作」の 1 つだけで、エンジンの
+    // 操作の ON/OFF は「下ボタンで操作する」の 1 つだけで、エンジンの
     // マスタースイッチは常に有効にする（古い設定ファイルの `master_enabled: false`
-    // で操作できない状態に閉じ込めない）。初回起動や破損からの復旧では受信機の
-    // 許可が 1 件もないので、下ボタンを押しても何も操作しない。
+    // で操作できない状態に閉じ込めない）。初回起動や破損からの復旧では、受信機の
+    // スイッチは最初の状態（ON）になる。
     config.master_enabled = true;
     // 音量アップ抑止もユーザー設定にしない（下ボタンで Skydive を操作できる間は
     // 常に自動で抑止する）。古い config.json の `suppress_dji_volume_up: false`
@@ -75,6 +102,7 @@ pub fn prepare_gui() -> Result<GuiSetup, String> {
 /// Dry-Run で初期化する。実操作はユーザーが Dry-Run を解除した時のみ行う。
 pub fn spawn_gui_worker(setup: GuiSetup, notifier: Option<UpdateNotifier>) -> WorkerHandle {
     let options = WorkerOptions {
+        enable_selector: true,
         config: setup.config,
         config_path: setup.config_path,
         autostart_enabled: setup.autostart_enabled,
@@ -86,7 +114,7 @@ pub fn spawn_gui_worker(setup: GuiSetup, notifier: Option<UpdateNotifier>) -> Wo
         MockReceiverAdapter::new(),
         move || {
             SkydiveController::new(
-                WorkerUia::create(),
+                SelfCheckUi,
                 WindowsShortcutSender::new(),
                 ExecutionMode::DryRun,
             )
@@ -156,9 +184,9 @@ impl ReceiverAdapter for GuiReceiverAdapter {
 
 /// 実機器へ接続する通常の GUI 用ワーカーを起動する.
 ///
-/// `dry_run=false` で始める。操作の ON/OFF は「下ボタンで Skydive を操作」の
-/// 1 つだけ（別の「一時停止」はない）。受信機を下ボタンの押下で許可し、その
-/// スイッチが ON のときだけ実際の `Skydive` 操作（UI Automation / ショートカット）が動く。
+/// `dry_run=false` で始める。操作の ON/OFF は「下ボタンで操作する」の
+/// 1 つだけ（別の「一時停止」はない）。スイッチは最初から ON で、ON のとき
+/// だけ実際の `Skydive` 操作（UI Automation / ショートカット）が動く。
 pub fn spawn_gui_worker_live(setup: GuiSetup, notifier: Option<UpdateNotifier>) -> WorkerHandle {
     let mut config = setup.config;
     config.normalize();
@@ -169,18 +197,20 @@ pub fn spawn_gui_worker_live(setup: GuiSetup, notifier: Option<UpdateNotifier>) 
         // 既定は非武装で、`refresh_volume_suppression` がポリシー（操作 ON＋
         // 有効な押下）を反映したときだけ動く。
         let gate = Arc::new(VolumeSuppressionGate::new());
-        match LiveReceiverAdapter::start_with_gate(gate) {
+        match LiveReceiverAdapter::start_hid_only(gate) {
             Ok(adapter) => (GuiReceiverAdapter::Live(adapter), None),
             Err(err) => (
                 GuiReceiverAdapter::MockFallback(MockReceiverAdapter::new()),
-                Some(format!(
-                    "実機ライブ受信機アダプタを初期化できませんでした（実機操作は行わずモックで継続します）: {err}"
+                Some(trf!(
+                    "実機ライブ受信機アダプタを初期化できませんでした（実機操作は行わずモックで継続します）: {err}",
+                    "Couldn't initialize the live receiver adapter (continuing with a mock, without controlling real devices): {err}"
                 )),
             ),
         }
     };
     let autostart = setup.autostart;
     let options = WorkerOptions {
+        enable_selector: true,
         config,
         config_path: setup.config_path,
         autostart_enabled: setup.autostart_enabled,
@@ -191,17 +221,56 @@ pub fn spawn_gui_worker_live(setup: GuiSetup, notifier: Option<UpdateNotifier>) 
     spawn_worker_with(
         adapter,
         move || {
+            // Skydive.exe のプロセスが 1 つも無いときだけ、公式のアプリ起動
+            //（スタートメニューの Skydive と同じ）で立ち上げる。裏で待機して
+            // いるときは、これまでどおり起動ショートカットだけを送る。
+            // 「Skydive に接続…」が成功した直後にも、同じ条件であらかじめ
+            // 立ち上げておく（聞き取りは始めない）。
+            // Dry-Run の self-check 用ワーカー（[`spawn_gui_worker`]）と、昇格した
+            // 操作ヘルパーのコントローラには付けない。
             SkydiveController::new(
                 WorkerUia::create(),
                 WindowsShortcutSender::new(),
                 ExecutionMode::Live,
             )
+            .with_app_launcher(WindowsSkydiveAppLauncher::new())
         },
         WindowsDetectionProbe::new(),
         Box::new(autostart),
         options,
         notifier,
     )
+}
+
+struct SelfCheckUi;
+
+impl SkydiveUiBackend for SelfCheckUi {
+    fn snapshot(&self) -> Result<UiSnapshot, UiError> {
+        Ok(smb_skydive::uia::fixtures::idle())
+    }
+
+    fn start_listening(&self) -> Result<(), UiError> {
+        Err(UiError::NotRunning)
+    }
+    fn stop_listening(&self) -> Result<(), UiError> {
+        Err(UiError::NotRunning)
+    }
+    fn stop_task(&self) -> Result<(), UiError> {
+        Err(UiError::NotRunning)
+    }
+    fn stop_composer(&self) -> Result<(), UiError> {
+        Err(UiError::NotRunning)
+    }
+}
+
+impl HelperControl for SelfCheckUi {
+    fn helper_status(&self) -> smb_skydive::HelperStatus {
+        smb_skydive::HelperStatus::Disconnected
+    }
+    fn enable_helper(&mut self) -> smb_skydive::HelperEnableOutcome {
+        smb_skydive::HelperEnableOutcome::Failed("self-check uses a fake UI".into())
+    }
+    fn disable_helper(&mut self) {}
 }
 
 /// ワーカースレッド上で生成し、そのスレッドだけで使う UI Automation バックエンド.
@@ -284,8 +353,9 @@ impl HelperControl for WorkerUia {
     fn helper_status(&self) -> smb_skydive::HelperStatus {
         match self {
             Self::Ready(uia) => uia.helper_status(),
-            Self::Unavailable(message) => smb_skydive::HelperStatus::Error(format!(
-                "Skydive の読み取りを初期化できませんでした（{message}）"
+            Self::Unavailable(message) => smb_skydive::HelperStatus::Error(trf!(
+                "Skydive の読み取りを初期化できませんでした（{message}）",
+                "Couldn't start reading Skydive ({message})"
             )),
         }
     }

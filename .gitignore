@@ -26,3 +26,6 @@ desktop.ini
 .vscode/
 *.swp
 *~
+
+# Promotional material kept locally (videos, previews); never part of the repository
+/promo/

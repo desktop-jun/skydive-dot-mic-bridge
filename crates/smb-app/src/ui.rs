@@ -37,15 +37,16 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    GetWindow, GetWindowLongPtrW, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
-    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterDeviceNotificationW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, DBT_DEVICEARRIVAL,
-    DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE,
-    DEV_BROADCAST_DEVICEINTERFACE_W, GWLP_USERDATA, GW_CHILD, HICON, IDC_ARROW, IDI_APPLICATION,
-    MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PM_REMOVE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE,
-    WM_DESTROY, WM_DEVICECHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GETMINMAXINFO, WM_POWERBROADCAST,
+    GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW,
+    MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterDeviceNotificationW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
+    DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W, GWLP_USERDATA, GW_CHILD, HICON,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, MB_ICONINFORMATION, MB_OK,
+    MINMAXINFO, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY,
+    WM_DEVICECHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GETMINMAXINFO, WM_POWERBROADCAST,
     WM_QUERYENDSESSION, WM_QUIT, WM_SETFOCUS, WM_SHOWWINDOW, WM_TIMER, WNDCLASSEXW,
     WNDCLASS_STYLES, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
@@ -55,15 +56,16 @@ use wry::raw_window_handle::{
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 use smb_core::status::BridgeVisualState;
+use smb_core::{tr, trf};
 use smb_diag::redact::redact_text;
 use smb_dji::live::is_dji_hid_path;
 
 use crate::bridge::{self, UiEffect, UiModel};
-use crate::locale::Language;
 use crate::model::DashboardSnapshot;
-use crate::runtime::{RuntimeCommand, UpdateNotifier, WorkerHandle};
+use crate::overlay::{WM_OVERLAY_ADJUST_ENDED, WM_OVERLAY_MOVED, WM_OVERLAY_SCALED};
+use crate::runtime::{OverlayChange, RuntimeCommand, UpdateNotifier, WorkerHandle};
 use crate::shell_state::{
-    HostAction, PageHost, PagePhase, TimerCommand, TrayVisual, BLINK_INTERVAL_MS,
+    HostAction, PageHost, PagePhase, RefocusLatch, TimerCommand, TrayVisual, BLINK_INTERVAL_MS,
 };
 use crate::tray::{show_menu, TrayAction, TrayIcon};
 use crate::{storage, APP_TITLE, APP_VERSION};
@@ -80,15 +82,16 @@ const BLINK_TIMER: usize = 1;
 
 /// 既定・最小のクライアント領域（96 DPI 基準）。
 ///
-/// 画面は macOS の「システム設定」に倣った小さなユーティリティで、ホームと設定は
-/// この既定サイズにスクロールなしで収まる（`assets/style.css` の設計を参照）。
-/// 幅を広げても内容は中央の 620px に収まる。作業領域に入りきらない場合は
-/// `place_window` が縮める。
-const DEFAULT_SIZE: (i32, i32) = (520, 520);
-const MIN_SIZE: (i32, i32) = (460, 460);
+/// 画面は macOS の「システム設定」に倣った小さなユーティリティで、ホームは既定の
+/// 大きさにも最小の大きさにも、日本語でも英語でもスクロールなしで収まる
+/// （高さの見積もりは `assets/style.css` の冒頭を参照）。幅を広げても内容は中央の
+/// 620px に収まる。作業領域に入りきらない場合は `place_window` が縮める
+/// （フル HD の 175% で 540×537 程度。ホームはそこでも収まる）。
+const DEFAULT_SIZE: (i32, i32) = (540, 560);
+const MIN_SIZE: (i32, i32) = (480, 550);
 /// 画面の背景色 #F5F5F7（ページの背景と同じ。読み込み前後で色が変わらないように）。
 const CANVAS_RGB: (u8, u8, u8) = (0xF5, 0xF5, 0xF7);
-const WINDOW_CLASS: PCWSTR = w!("SkydiveMicBridgeDashboard");
+const WINDOW_CLASS: PCWSTR = w!("SkydiveDotMicBridgeDashboard");
 const CF_UNICODETEXT_FORMAT: u32 = 13;
 
 /// 画面からの操作（JSON）の受け渡し。IPC と wnd_proc は同じ UI スレッド。
@@ -115,7 +118,7 @@ pub fn enable_per_monitor_dpi_awareness() {
 /// メッセージボックスを表示する（起動エラーの案内のみ）.
 pub fn show_message(hwnd: HWND, title: &str, text: &str) {
     let title_w = wide(title);
-    let text_w = wide(&Language::current().message(text));
+    let text_w = wide(text);
     // SAFETY: 一時的に生成した UTF-16 文字列は呼び出し中ずっと有効。
     unsafe {
         let _ = MessageBoxW(
@@ -151,7 +154,10 @@ fn create_webview(
     context: &mut WebContext,
     queue: ActionQueue,
 ) -> Result<WebView, String> {
-    let parent = ParentWindow(NonZeroIsize::new(hwnd.0).ok_or("ウィンドウがありません")?);
+    let parent = ParentWindow(
+        NonZeroIsize::new(hwnd.0)
+            .ok_or_else(|| tr!("ウィンドウがありません", "There is no window").to_string())?,
+    );
     let hwnd_raw = hwnd.0;
     let (r, g, b) = CANVAS_RGB;
     WebViewBuilder::new_with_web_context(context)
@@ -203,6 +209,7 @@ unsafe fn send_command(state: &UiState, command: RuntimeCommand) -> bool {
 /// アプリ全体の UI 状態.
 struct UiState {
     hwnd: HWND,
+    overlay: crate::overlay::OverlayWindow,
     handle: Option<WorkerHandle>,
     tray: TrayIcon,
     visual: TrayVisual,
@@ -219,6 +226,10 @@ struct UiState {
     last_warning_key: Option<String>,
     /// 通知済みの登録自動解除回数。
     seen_revocations: u64,
+    /// 「前面へ戻す」合図の受け取り。
+    refocus: RefocusLatch,
+    /// The language preference the text was last switched to.
+    language: Option<smb_core::i18n::LanguageSetting>,
 }
 
 impl Drop for UiState {
@@ -238,7 +249,7 @@ fn script(state: &UiState, code: &str) {
 }
 
 fn toast(state: &UiState, message: &str) {
-    if let Ok(json) = serde_json::to_string(&Language::current().message(message)) {
+    if let Ok(json) = serde_json::to_string(message) {
         script(state, &format!("window.smb&&smb.toast({json})"));
     }
 }
@@ -251,13 +262,62 @@ fn show_tab(state: &mut UiState, tab: &'static str) {
     }
 }
 
+/// Tell the page whether the on-screen prompt can be dragged now.
+fn overlay_adjusting(state: &UiState, adjusting: bool) {
+    script(
+        state,
+        &format!("window.smb&&smb.overlayAdjusting({adjusting})"),
+    );
+}
+
+/// Bring the on-screen prompt up to date. It is never shown (and cannot be
+/// moved about) while the lower button controls Skydive only.
+fn sync_overlay(state: &UiState, snapshot: &DashboardSnapshot) {
+    state.overlay.sync(
+        snapshot.selector,
+        snapshot.dry_run,
+        snapshot.overlay,
+        bridge::prompt_is_off(snapshot),
+    );
+}
+
 /// 画面のスナップショットを WebView とトレイへ反映する.
 unsafe fn refresh(state: &mut UiState) {
     let Some(snapshot) = state.handle.as_ref().map(WorkerHandle::snapshot) else {
         return;
     };
+    if state.language != Some(snapshot.language) {
+        // Switch the language, then ask the worker for a snapshot written in
+        // it: the text of this one was produced before the switch.
+        state.language = Some(snapshot.language);
+        crate::wiring::apply_language(snapshot.language);
+        send_command(state, RuntimeCommand::Wake);
+    }
+    sync_overlay(state, &snapshot);
     push_page(state, &snapshot);
     update_tray(state, &snapshot);
+    let visible = IsWindowVisible(state.hwnd).as_bool();
+    let minimized = IsIconic(state.hwnd).as_bool();
+    if state
+        .refocus
+        .observe(snapshot.refocus_seq, visible, minimized)
+    {
+        bring_to_front(state.hwnd);
+    }
+}
+
+/// 表示中のダッシュボードを前面へ戻す（表示状態・位置・大きさは変えない）。
+///
+/// 別のアプリが前面にいると、Windows は前面の切り替えを認めずタスクバーを
+/// 点滅させるだけのことがある。そのときはフォーカスを取らず、重なり順だけを
+/// 通常ウィンドウの最前面へ上げる（常に最前面にはしない）。
+unsafe fn bring_to_front(hwnd: HWND) {
+    if SetForegroundWindow(hwnd).as_bool() {
+        return;
+    }
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, keep);
+    let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, keep);
 }
 
 /// 内容が変わったときだけ画面へ送る.
@@ -280,12 +340,7 @@ unsafe fn update_tray(state: &mut UiState, snapshot: &DashboardSnapshot) {
 
     let change = state.visual.observe(snapshot.status.state);
     state.tray.set_icon(change.icon);
-    let lang = Language::current();
-    state.tray.set_tooltip(&format!(
-        "{} — {}",
-        lang.label(&snapshot.status.headline_ja),
-        lang.label(&snapshot.status.next_press_ja)
-    ));
+    state.tray.set_tooltip(&snapshot.status.tooltip_ja());
     match change.timer {
         TimerCommand::Start => {
             let _ = SetTimer(state.hwnd, BLINK_TIMER, BLINK_INTERVAL_MS, None);
@@ -298,8 +353,11 @@ unsafe fn update_tray(state: &mut UiState, snapshot: &DashboardSnapshot) {
 
     if snapshot.binding_revocations > state.seen_revocations {
         state.tray.notify(
-            "マイクの登録を解除しました",
-            "受信機の切断・再接続・2台目の接続、またはスリープ復帰のため自動で解除しました。使う前にもう一度登録してください。",
+            tr!("マイクの登録を解除しました", "Mic registration removed"),
+            tr!(
+                "受信機の切断・再接続・2台目の接続、またはスリープ復帰のため自動で解除しました。使う前にもう一度登録してください。",
+                "It was removed automatically because the receiver disconnected or reconnected, a second mic connected, or the PC woke from sleep. Register the mic again before you use it."
+            ),
         );
     }
     state.seen_revocations = snapshot.binding_revocations;
@@ -354,6 +412,9 @@ unsafe fn sync_page(hwnd: HWND) {
             }
         },
         HostAction::Destroy => {
+            // The window is hidden: the button that ends the adjustment of
+            // the prompt goes with it.
+            state.overlay.set_adjusting(false);
             state.last_json.clear();
             state.queue.borrow_mut().clear();
             Some(Job::Destroy(state.webview.take()))
@@ -387,8 +448,11 @@ unsafe fn sync_page(hwnd: HWND) {
                     Err(error) => {
                         state.page.failed();
                         state.tray.notify(
-                            "画面を開けませんでした",
-                            &format!("トレイからもう一度開いてください。{error}"),
+                            tr!("画面を開けませんでした", "Couldn't open the window"),
+                            &trf!(
+                                "トレイからもう一度開いてください。{error}",
+                                "Open it again from the tray icon. {error}"
+                            ),
                         );
                         (None, state.tray.is_added())
                     }
@@ -429,12 +493,37 @@ unsafe fn handle_action(hwnd: HWND, state: &mut UiState, json: &str) -> bool {
     match bridge::decide(action, &snapshot) {
         Ok(UiEffect::Command(command)) => {
             if !send_command(state, command) {
-                toast(state, "処理が混み合っています。もう一度操作してください");
+                toast(
+                    state,
+                    tr!(
+                        "処理が混み合っています。もう一度操作してください",
+                        "The app is busy. Try again"
+                    ),
+                );
+            }
+        }
+        Ok(UiEffect::AdjustOverlay(enabled)) => {
+            // Show the prompt as it is set now, also when the page asks
+            // before the next snapshot arrives.
+            sync_overlay(state, &snapshot);
+            let adjusting = state.overlay.set_adjusting(enabled);
+            overlay_adjusting(state, adjusting);
+            if enabled && !adjusting {
+                toast(
+                    state,
+                    tr!(
+                        "画面の案内を表示している間は位置を調整できません",
+                        "The prompt can't be moved while it is showing something"
+                    ),
+                );
             }
         }
         Ok(UiEffect::Resend) => {
             state.page.ready();
             state.last_json.clear();
+            // A page that was reloaded knows nothing of an adjustment that
+            // was going on: end it.
+            state.overlay.set_adjusting(false);
             push_page(state, &snapshot);
             if let Some(tab) = state.pending_tab.take() {
                 show_tab(state, tab);
@@ -446,9 +535,12 @@ unsafe fn handle_action(hwnd: HWND, state: &mut UiState, json: &str) -> bool {
             toast(
                 state,
                 if copy_to_clipboard(hwnd, &text) {
-                    "匿名化したログをコピーしました"
+                    tr!("匿名化したログをコピーしました", "Anonymized log copied")
                 } else {
-                    "コピーできませんでした。もう一度お試しください"
+                    tr!(
+                        "コピーできませんでした。もう一度お試しください",
+                        "Couldn't copy. Try again"
+                    )
                 },
             );
         }
@@ -492,7 +584,7 @@ unsafe fn copy_to_clipboard(owner: HWND, text: &str) -> bool {
 pub fn acquire_single_instance() -> bool {
     // SAFETY: 名前付き Mutex の作成と、自アプリのウィンドウの表示のみ。
     unsafe {
-        let created = CreateMutexW(None, false, w!("Local\\SkydiveMicBridgeSingleInstance"));
+        let created = CreateMutexW(None, false, w!("Local\\SkydiveDotMicBridgeSingleInstance"));
         if created.is_err() || GetLastError() != ERROR_ALREADY_EXISTS {
             // 作成に失敗した場合も起動は妨げない。
             return true;
@@ -688,6 +780,29 @@ unsafe extern "system" fn wnd_proc(
             sync_page(hwnd);
             LRESULT(0)
         }
+        WM_OVERLAY_MOVED => {
+            // The prompt was dragged to a new place: save it.
+            let place = OverlayChange::Place {
+                x: u16::try_from(wparam.0).unwrap_or(u16::MAX),
+                y: u16::try_from(lparam.0).unwrap_or(u16::MAX),
+            };
+            with_state(hwnd, |state| {
+                send_command(state, RuntimeCommand::UpdateOverlay(place));
+            });
+            LRESULT(0)
+        }
+        WM_OVERLAY_SCALED => {
+            // The wheel resized the prompt and came to rest: save the size.
+            let scale = OverlayChange::Scale(u16::try_from(wparam.0).unwrap_or(u16::MAX));
+            with_state(hwnd, |state| {
+                send_command(state, RuntimeCommand::UpdateOverlay(scale));
+            });
+            LRESULT(0)
+        }
+        WM_OVERLAY_ADJUST_ENDED => {
+            with_state(hwnd, |state| overlay_adjusting(state, false));
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == BLINK_TIMER => {
             with_state(hwnd, |state| match state.visual.blink() {
                 Some(icon) => state.tray.set_icon(icon),
@@ -871,6 +986,12 @@ where
         let module = GetModuleHandleW(None).map_err(|err| format!("GetModuleHandleW: {err}"))?;
         let hinst = HINSTANCE(module.0);
         register_main_class(hinst)?;
+        let overlay = crate::overlay::OverlayWindow::new(hinst).map_err(|error| {
+            trf!(
+                "画面の案内のウィンドウを作成できません: {error}",
+                "Couldn't create the on-screen prompt window: {error}"
+            )
+        })?;
 
         let (outer_w, outer_h) = outer_size(DEFAULT_SIZE, GetDpiForSystem().max(96));
         let title_w = wide(&format!("{APP_TITLE} v{APP_VERSION}"));
@@ -899,8 +1020,9 @@ where
         let webview = match create_webview(hwnd, &mut context, Rc::clone(&queue)) {
             Ok(webview) => webview,
             Err(error) => {
-                let message = format!(
-                    "画面を作成できませんでした。Microsoft Edge WebView2 Runtime を確認してください。\n{error}"
+                let message = trf!(
+                    "画面を作成できませんでした。Microsoft Edge WebView2 Runtime を確認してください。\n{error}",
+                    "Couldn't create the window. Check that Microsoft Edge WebView2 Runtime is installed.\n{error}"
                 );
                 // 生成の失敗で終了要求が残っていると、ダイアログが即座に閉じる。
                 let mut quit = MSG::default();
@@ -914,6 +1036,7 @@ where
 
         let state = Box::new(UiState {
             hwnd,
+            overlay,
             handle: None,
             tray: TrayIcon::new(hwnd),
             visual: TrayVisual::default(),
@@ -925,7 +1048,10 @@ where
             pending_tab: None,
             last_warning_key: None,
             seen_revocations: 0,
+            refocus: RefocusLatch::default(),
+            language: None,
         });
+        state.overlay.set_owner(hwnd);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         register_hid_notifications(hwnd);
         let _ = taskbar_created_message();
@@ -969,12 +1095,27 @@ mod tests {
     #[test]
     fn window_fits_full_hd_work_area_up_to_150_percent() {
         // 1920x1080 からタスクバー（48 論理 px）を除いた作業領域。既定サイズは
-        // 150% では作業領域へ縮める（`place_window`）ため、最小サイズを確認する。
-        for (dpi, size) in [(96, DEFAULT_SIZE), (120, DEFAULT_SIZE), (144, MIN_SIZE)] {
-            let (width, height) = outer_size(size, dpi);
+        // 150% まで縮めずに入る（ホームをスクロールなしで出せる）。
+        for dpi in [96, 120, 144] {
+            let (width, height) = outer_size(DEFAULT_SIZE, dpi);
             assert!(width <= 1920, "dpi {dpi}: {width}");
             assert!(height <= 1080 - scale(48, dpi), "dpi {dpi}: {height}");
         }
+    }
+
+    #[test]
+    fn clamped_window_still_fits_the_home_screen_at_175_percent() {
+        // 175% では既定サイズが作業領域を超えるので `place_window` が縮める。縮めた後の
+        // クライアント領域が、ホームをスクロールなしで出せる高さ（529 論理 px。
+        // レイアウトの確認で使った値）を下回らないこと。
+        let dpi = 168;
+        let work_height = 1080 - scale(48, dpi);
+        let (_, outer) = outer_size(DEFAULT_SIZE, dpi);
+        assert!(outer > work_height, "175% is expected to need clamping");
+        let frame = outer - scale(DEFAULT_SIZE.1, dpi);
+        let client_logical = (work_height - frame) * 96 / dpi as i32;
+        assert!(client_logical >= 529, "{client_logical}");
+        assert!(MIN_SIZE.0 <= DEFAULT_SIZE.0 && MIN_SIZE.1 <= DEFAULT_SIZE.1);
     }
 
     #[test]

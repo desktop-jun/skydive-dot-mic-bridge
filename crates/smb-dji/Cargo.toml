@@ -3,7 +3,7 @@ name = "smb-dji"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Read-only DJI DUML decoder, allowlisted Get version frame builder, mock receiver adapter and bridge engine for Skydive Mic Bridge."
+description = "Read-only DJI DUML decoder, allowlisted Get version frame builder, mock receiver adapter and bridge engine for Skydive + Dot Mic Bridge."
 
 [dependencies]
 smb-core = { path = "../smb-core" }

@@ -7,10 +7,12 @@
 
 use std::fmt;
 
+use smb_core::{tr, trf};
+
 /// 自動起動の登録先キー（HKCU 相対）。
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// 自動起動の値名。
-pub const VALUE_NAME: &str = "SkydiveMicBridge";
+pub const VALUE_NAME: &str = "SkydiveDotMicBridge";
 
 /// 自動起動バックエンドのエラー。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +32,11 @@ impl AutoStartError {
 
 impl fmt::Display for AutoStartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "自動起動の設定エラー: {}", self.detail)
+        f.write_str(&trf!(
+            "自動起動の設定エラー: {}",
+            "Start with Windows error: {}",
+            self.detail
+        ))
     }
 }
 
@@ -96,7 +102,10 @@ impl AutoStartBackend for InMemoryAutoStart {
     fn set_enabled(&mut self, enabled: bool) -> Result<(), AutoStartError> {
         self.writes = self.writes.saturating_add(1);
         if self.fail_writes {
-            return Err(AutoStartError::new("モックの書き込みが無効化されています"));
+            return Err(AutoStartError::new(tr!(
+                "モックの書き込みが無効化されています",
+                "Writes are disabled in the mock"
+            )));
         }
         self.enabled = enabled;
         Ok(())
@@ -115,6 +124,7 @@ pub fn toggle_autostart(backend: &mut dyn AutoStartBackend) -> Result<bool, Auto
 #[cfg(windows)]
 mod windows_backend {
     use super::{format_run_command, AutoStartBackend, AutoStartError, RUN_KEY, VALUE_NAME};
+    use smb_core::{tr, trf};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
     use windows::Win32::System::Registry::{
@@ -128,7 +138,11 @@ mod windows_backend {
     }
 
     fn win32_error(action: &str, code: WIN32_ERROR) -> AutoStartError {
-        AutoStartError::new(format!("{action} に失敗しました (Win32 error {})", code.0))
+        AutoStartError::new(trf!(
+            "{action} に失敗しました (Win32 error {})",
+            "Couldn't {action} (Win32 error {})",
+            code.0
+        ))
     }
 
     /// 実レジストリ `HKCU\...\Run` を使うバックエンド。
@@ -153,7 +167,10 @@ mod windows_backend {
         /// 現在の実行ファイルを起動するコマンドで作る。
         pub fn for_current_exe() -> Result<Self, AutoStartError> {
             let exe = std::env::current_exe().map_err(|err| {
-                AutoStartError::new(format!("実行ファイルパスを取得できません: {err}"))
+                AutoStartError::new(trf!(
+                    "実行ファイルパスを取得できません: {err}",
+                    "Couldn't get the app's file path: {err}"
+                ))
             })?;
             Ok(Self::with_command(
                 format_run_command(&exe.display().to_string()),
@@ -184,7 +201,10 @@ mod windows_backend {
                     return Ok(false);
                 }
                 if rc != ERROR_SUCCESS {
-                    return Err(win32_error("Run キーのオープン", rc));
+                    return Err(win32_error(
+                        tr!("Run キーのオープン", "open the Run key"),
+                        rc,
+                    ));
                 }
                 let mut value_type = REG_VALUE_TYPE::default();
                 let mut size: u32 = 0;
@@ -200,7 +220,7 @@ mod windows_backend {
                 match rc {
                     rc if rc == ERROR_SUCCESS => Ok(true),
                     rc if rc == ERROR_FILE_NOT_FOUND => Ok(false),
-                    rc => Err(win32_error("Run 値の照会", rc)),
+                    rc => Err(win32_error(tr!("Run 値の照会", "query the Run value"), rc)),
                 }
             }
         }
@@ -234,7 +254,10 @@ mod windows_backend {
                             None,
                         );
                         if rc != ERROR_SUCCESS {
-                            return Err(win32_error("Run キーの作成", rc));
+                            return Err(win32_error(
+                                tr!("Run キーの作成", "create the Run key"),
+                                rc,
+                            ));
                         }
                         created
                     };
@@ -247,7 +270,10 @@ mod windows_backend {
                         RegSetValueExW(key_handle, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes));
                     let _ = RegCloseKey(key_handle);
                     if rc != ERROR_SUCCESS {
-                        return Err(win32_error("Run 値の書き込み", rc));
+                        return Err(win32_error(
+                            tr!("Run 値の書き込み", "write the Run value"),
+                            rc,
+                        ));
                     }
                     Ok(())
                 } else {
@@ -256,14 +282,17 @@ mod windows_backend {
                         return Ok(());
                     }
                     if rc != ERROR_SUCCESS {
-                        return Err(win32_error("Run キーのオープン", rc));
+                        return Err(win32_error(
+                            tr!("Run キーのオープン", "open the Run key"),
+                            rc,
+                        ));
                     }
                     let rc = RegDeleteValueW(key, PCWSTR(name.as_ptr()));
                     let _ = RegCloseKey(key);
                     if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND {
                         Ok(())
                     } else {
-                        Err(win32_error("Run 値の削除", rc))
+                        Err(win32_error(tr!("Run 値の削除", "delete the Run value"), rc))
                     }
                 }
             }
@@ -318,12 +347,12 @@ mod tests {
     #[test]
     fn run_command_is_quoted_once() {
         assert_eq!(
-            format_run_command(r"C:\Program Files\Skydive\smb-app.exe"),
-            r#""C:\Program Files\Skydive\smb-app.exe""#
+            format_run_command(r"C:\Program Files\Skydive\skydive-dot-mic-bridge.exe"),
+            r#""C:\Program Files\Skydive\skydive-dot-mic-bridge.exe""#
         );
         assert_eq!(
-            format_run_command(r#""C:\Program Files\smb-app.exe""#),
-            r#""C:\Program Files\smb-app.exe""#
+            format_run_command(r#""C:\Program Files\skydive-dot-mic-bridge.exe""#),
+            r#""C:\Program Files\skydive-dot-mic-bridge.exe""#
         );
         assert_eq!(format_run_command("  C:\\app.exe  "), r#""C:\app.exe""#);
     }
@@ -331,6 +360,6 @@ mod tests {
     #[test]
     fn run_key_and_value_name_are_pinned() {
         assert_eq!(RUN_KEY, r"Software\Microsoft\Windows\CurrentVersion\Run");
-        assert_eq!(VALUE_NAME, "SkydiveMicBridge");
+        assert_eq!(VALUE_NAME, "SkydiveDotMicBridge");
     }
 }

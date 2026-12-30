@@ -22,8 +22,11 @@ use crate::identity::{TxAttribution, TxId};
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
 pub enum TxMode {
-    /// Default. The transmitter generates no AI operation events; its audio,
+    /// Off. The transmitter generates no AI operation events; its audio,
     /// native button effects and USB behaviour are left completely alone.
+    /// This is what a press that can't be attributed is treated as; a
+    /// transmitter that is attributed is on unless the user switched it off
+    /// (see `AppConfig::tx_mode`).
     #[default]
     Normal,
     /// Verified lower-link-button gestures from this transmitter may operate

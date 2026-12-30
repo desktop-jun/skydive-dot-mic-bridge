@@ -1,4 +1,4 @@
-//! Shared read-only types for the Skydive Mic Bridge.
+//! Shared read-only types for the Skydive + Dot Mic Bridge.
 //!
 //! Phase A defines device identifiers and the safety contract. The bridge
 //! domain layer adds the type-level read-only allowlist ([`safety`]),
@@ -21,6 +21,7 @@ pub mod capabilities;
 pub mod config;
 pub mod event;
 pub mod gesture;
+pub mod i18n;
 pub mod identity;
 pub mod mode;
 pub mod safety;
@@ -157,7 +158,7 @@ pub fn parse_device_id(text: &str) -> Option<DeviceId> {
     Some(DeviceId::new(vid, pid))
 }
 
-/// Read-only safety contract for the Skydive Mic Bridge.
+/// Read-only safety contract for the Skydive + Dot Mic Bridge.
 ///
 /// All Phase A diagnostics are strictly read-only: the binary must never write
 /// to the DJI device, change Windows drivers, change Windows audio settings or

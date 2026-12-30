@@ -1,4 +1,4 @@
-//! Skydive Mic Bridge の Windows 11 軽量トレイ常駐アプリ（エントリポイント）.
+//! Skydive + Dot Mic Bridge の Windows 11 軽量トレイ常駐アプリ（エントリポイント）.
 //!
 //! - 引数なし: トレイ常駐ダッシュボード（GUI）を起動する.
 //! - `--self-check`: GUI ループに入らず「設定初期化 → 読み取り専用プローブ →
@@ -8,7 +8,7 @@
 //! - `--skydive-helper`（内部用）: 自分自身を Skydive 操作専用の裏方モードとして
 //!   起動する（「Skydive に接続…」から昇格起動される）。単一インスタンス判定・
 //!   GUI・WebView2・HID・設定読込は一切行わず、名前付きパイプで親の
-//!   `smb-app.exe` とだけつながる.
+//!   `skydive-dot-mic-bridge.exe` とだけつながる.
 //!
 //! どのモードでも DJI 機器設定・Windows ドライバー・Windows オーディオ設定・
 //! 既定マイクを変更しない。
@@ -18,19 +18,18 @@
 
 use std::process::ExitCode;
 
-use smb_app::display_message;
 use smb_app::storage;
 use smb_app::{APP_TITLE, APP_VERSION};
 
 const HELP_TEXT: &str = "\
-Skydive Mic Bridge - Windows 11 軽量トレイ常駐アプリ
+Skydive + Dot Mic Bridge - Windows 11 軽量トレイ常駐アプリ
 
 使い方:
-  smb-app                 トレイ常駐ダッシュボードを起動します
-  smb-app --self-check    GUI を表示せず、設定初期化・読み取り専用スナップショット
-                          構築・安全終了パスだけを実行して終了します（exit 0）
-  smb-app --help          このヘルプを表示します
-  smb-app --version       バージョンを表示します
+  skydive-dot-mic-bridge                 トレイ常駐ダッシュボードを起動します
+  skydive-dot-mic-bridge --self-check    GUI を表示せず、設定初期化・読み取り専用スナップショット
+                                         構築・安全終了パスだけを実行して終了します（exit 0）
+  skydive-dot-mic-bridge --help          このヘルプを表示します
+  skydive-dot-mic-bridge --version       バージョンを表示します
 
 （--skydive-helper は内部用です。通常は使いません。）
 
@@ -59,7 +58,7 @@ fn main() -> ExitCode {
         }
         Some("--help") | Some("-h") => {
             attach_parent_console();
-            print!("{}", display_message(HELP_TEXT));
+            print!("{HELP_TEXT}");
             ExitCode::SUCCESS
         }
         Some("--version") | Some("-V") => {
@@ -69,8 +68,8 @@ fn main() -> ExitCode {
         }
         Some(other) => {
             attach_parent_console();
-            eprintln!("{} {other}", display_message("不明な引数です:"));
-            eprint!("{}", display_message(HELP_TEXT));
+            eprintln!("不明な引数です: {other}");
+            eprint!("{HELP_TEXT}");
             ExitCode::from(2)
         }
     }
@@ -119,8 +118,7 @@ fn run_embedded_helper(args: &[String]) -> ExitCode {
         // エラー文面はそのまま出さない（引数にトークンが紛れていても表示しない）.
         _ => {
             attach_parent_console();
-            let msg = "--skydive-helper: 引数が正しくありません";
-            eprintln!("{}", display_message(msg));
+            eprintln!("--skydive-helper: 引数が正しくありません");
             return ExitCode::from(2);
         }
     };
@@ -135,8 +133,7 @@ fn serve_embedded_helper(pipe: &str, parent_pid: u32, token: &str) -> ExitCode {
         Ok(ui) => ui,
         Err(_) => {
             attach_parent_console();
-            let msg = "--skydive-helper: Skydive の画面を読み取る準備ができませんでした";
-            eprintln!("{}", display_message(msg));
+            eprintln!("--skydive-helper: Skydive の画面を読み取る準備ができませんでした");
             return ExitCode::from(5);
         }
     };
@@ -144,14 +141,12 @@ fn serve_embedded_helper(pipe: &str, parent_pid: u32, token: &str) -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(smb_skydive::HelperIpcError::Rejected(_)) => {
             attach_parent_console();
-            let msg = "--skydive-helper: 接続相手の確認に失敗しました";
-            eprintln!("{}", display_message(msg));
+            eprintln!("--skydive-helper: 接続相手の確認に失敗しました");
             ExitCode::from(4)
         }
         Err(_) => {
             attach_parent_console();
-            let msg = "--skydive-helper: アプリとの接続を確立できませんでした";
-            eprintln!("{}", display_message(msg));
+            eprintln!("--skydive-helper: アプリとの接続を確立できませんでした");
             ExitCode::from(5)
         }
     }
@@ -187,6 +182,7 @@ fn run_gui() -> ExitCode {
             return fail(&format!("起動の準備に失敗しました: {message}"));
         }
     };
+    smb_app::wiring::apply_language(setup.config.language);
     let result = smb_app::ui::run(move |notifier| {
         smb_app::wiring::spawn_gui_worker_live(setup, Some(notifier))
     });
@@ -207,7 +203,7 @@ fn run_self_check() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(message) => {
-            println!("self-check: FAIL: {}", display_message(&message));
+            println!("self-check: FAIL: {message}");
             ExitCode::from(1)
         }
     }
@@ -223,24 +219,26 @@ fn self_check() -> Result<(), String> {
     match &loaded.status {
         smb_app::storage::LoadStatus::Loaded => println!("    status: Loaded"),
         smb_app::storage::LoadStatus::Missing => {
-            println!("    status: Missing (safe defaults, autostart OFF, Ctrl+Shift+Space)")
+            println!("    status: Missing（安全な既定値で初期化: 自動起動 OFF・起動ショートカット Ctrl+Shift+Space）")
         }
         smb_app::storage::LoadStatus::Recovered { reason } => {
-            println!("    status: Recovered (using safe defaults: {reason})")
+            println!("    status: Recovered（破損のため安全な既定値へフォールバック: {reason}）")
         }
     }
     let config = loaded.config;
-    let temp_path =
-        std::env::temp_dir().join(format!("smb-app-selfcheck-{}.json", std::process::id()));
+    let temp_path = std::env::temp_dir().join(format!(
+        "skydive-dot-mic-bridge-selfcheck-{}.json",
+        std::process::id()
+    ));
     println!(
         "    double_tap_window_ms={} skydive_launch_shortcut={}",
         config.effective_double_tap_window_ms(),
         config
             .skydive_launch_shortcut
             .as_deref()
-            .unwrap_or("(not set)")
+            .unwrap_or("未設定")
     );
-    println!("    autostart: OFF by default (HKCU Run requires opt-in)");
+    println!("    autostart: 初期 OFF（ユーザーが ON にした時のみ HKCU Run を更新）");
     // 保存先は一時ファイルに差し替える（実設定ファイルは書き換えない）.
     let _ = std::fs::remove_file(&temp_path);
 
@@ -248,7 +246,7 @@ fn self_check() -> Result<(), String> {
     let setup = smb_app::wiring::prepare_gui()?;
     let autostart_before = setup.autostart_enabled;
     println!(
-        "[2] HKCU Run auto-start (read-only): {} (unchanged)",
+        "[2] HKCU Run auto-start (read-only): {}（変更しません）",
         if autostart_before { "ON" } else { "OFF" }
     );
 
@@ -264,32 +262,27 @@ fn self_check() -> Result<(), String> {
     let snapshot = handle.snapshot();
     println!("[4] snapshot:");
     println!(
-        "    dry_run={} diagnostic_mode={:?} button_control={} (consent={})",
+        "    dry_run={} diagnostic_mode={:?} button_control={} (switchable={})",
         snapshot.dry_run,
         snapshot.diagnostic_mode,
-        snapshot.consent.button_control,
-        snapshot.consent.has_consent
+        snapshot.button_control.enabled,
+        snapshot.button_control.available
     );
-    let receiver = display_message(&snapshot.rx.summary_line());
-    println!("    rx: {receiver}");
+    println!("    rx: {}", snapshot.rx.summary_line());
     println!(
         "    audio_path(observed={}): {}",
         snapshot.audio_path.observed,
-        display_message(snapshot.audio_path.headline())
+        snapshot.audio_path.headline()
     );
-    println!("    tx_cards: {}", snapshot.tx_cards.len());
+    println!("    tx_cards: {} 台分", snapshot.tx_cards.len());
     for card in &snapshot.tx_cards {
-        println!("      - {}", display_message(&card.summary_line()));
+        println!("      - {}", card.summary_line());
     }
-    println!("    capabilities: {}", snapshot.capabilities.len());
-    let detection = display_message(&snapshot.detection.summary_line());
-    println!("    detection: {detection}");
-    let skydive = display_message(&snapshot.skydive.summary_line());
-    println!("    skydive: {skydive}");
-    let helper = display_message(&snapshot.skydive_helper.summary_line());
-    println!("    {helper}");
-    let mic = display_message(&snapshot.skydive_mic_text());
-    println!("    {mic}");
+    println!("    capabilities: {} 行", snapshot.capabilities.len());
+    println!("    detection: {}", snapshot.detection.summary_line());
+    println!("    skydive: {}", snapshot.skydive.summary_line());
+    println!("    {}", snapshot.skydive_helper.summary_line());
+    println!("    {}", snapshot.skydive_mic_text());
     println!(
         "    skydive_permission_required={} helper_connected={}",
         snapshot.skydive_permission_required,
@@ -314,7 +307,7 @@ fn self_check() -> Result<(), String> {
     // 6. 自動起動状態が変わっていないことを確認（読み取りのみ）.
     let after = smb_app::wiring::prepare_gui()?.autostart_enabled;
     println!(
-        "[6] HKCU Run auto-start after: {} (matches initial state: {})",
+        "[6] HKCU Run auto-start after: {}（before と同一: {}）",
         if after { "ON" } else { "OFF" },
         after == autostart_before
     );
@@ -328,6 +321,6 @@ fn self_check() -> Result<(), String> {
 }
 
 fn fail(message: &str) -> ExitCode {
-    eprintln!("{}", display_message(message));
+    eprintln!("{message}");
     ExitCode::from(1)
 }

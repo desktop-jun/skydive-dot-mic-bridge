@@ -7,6 +7,12 @@
 //! * Start listening is only attempted from `IdleNotListening` (or, when
 //!   Skydive is `NotRunning`, after sending a *user-configured* launch
 //!   shortcut if one exists).
+//! * `NotRunning` has two kinds, told apart by
+//!   [`StateDetail::process_present`](crate::uia::StateDetail::process_present).
+//!   With a `Skydive.exe` process waiting in the background, only the launch
+//!   shortcut is sent, as ever. With no process at all the shortcut reaches
+//!   nothing, so the Skydive app is opened once instead, through an injected
+//!   [`SkydiveAppLauncher`] (never without one, and never in Dry-Run).
 //! * Stop listening is only attempted from `Listening`.
 //! * Task stop is only attempted from `TaskRunning` and is a separate
 //!   operation from stopping listening.
@@ -23,14 +29,15 @@
 //! re-reads the state; an operation is never issued a second time.
 //!
 //! In [`ExecutionMode::DryRun`] the controller only reads state and logs the
-//! intents it would perform; it never invokes UI Automation and never sends a
-//! shortcut.
+//! intents it would perform; it never invokes UI Automation, never sends a
+//! shortcut and never opens an app.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use smb_core::target::{ActionTarget, ListeningState, SkydiveState, TargetResult};
 
+use crate::app_launch::{AppLaunchError, SkydiveAppLauncher};
 use crate::shortcut::{ShortcutError, ShortcutSender, ShortcutSpec};
 use crate::uia::{
     evaluate_snapshot, SkydiveElement, SkydiveUiBackend, StateReport, StopVia, TitleKind, UiError,
@@ -39,8 +46,8 @@ use crate::uia::{
 /// How the controller executes operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionMode {
-    /// Read state and log intents only; never invokes UI Automation and never
-    /// sends a shortcut.
+    /// Read state and log intents only; never invokes UI Automation, never
+    /// sends a shortcut and never opens an app.
     DryRun,
     /// Perform confirmed operations against Skydive.
     Live,
@@ -97,6 +104,40 @@ impl SettlePolicy {
         Self::new(
             Duration::from_millis(Self::LISTENING_START_STEP_MS),
             Duration::from_millis(Self::LISTENING_START_TOTAL_MS),
+        )
+    }
+
+    /// Default pause between two reads while the Skydive app starts from
+    /// nothing, in milliseconds.
+    pub const COLD_LAUNCH_STEP_MS: u64 = 200;
+    /// Default upper bound of the wait for the Skydive app to come up from
+    /// nothing, in milliseconds.
+    pub const COLD_LAUNCH_TOTAL_MS: u64 = 10_000;
+
+    /// The policy for the wait after the Skydive app was opened with no
+    /// `Skydive.exe` process running: re-read every 200 ms for at most 10 s.
+    /// A whole app has to start, which takes longer than a window that only
+    /// has to be shown.
+    pub fn cold_launch() -> Self {
+        Self::new(
+            Duration::from_millis(Self::COLD_LAUNCH_STEP_MS),
+            Duration::from_millis(Self::COLD_LAUNCH_TOTAL_MS),
+        )
+    }
+
+    /// Default upper bound of the wait after the Skydive app was opened
+    /// ahead of any press (see [`SkydiveController::warm_up_if_absent`]), in
+    /// milliseconds.
+    pub const WARM_UP_TOTAL_MS: u64 = 6_000;
+
+    /// The policy for the wait after the Skydive app was opened ahead of any
+    /// press: re-read every 200 ms for at most 6 s. No press is waiting for
+    /// the outcome, so this gives up sooner than [`SettlePolicy::cold_launch`];
+    /// a window that shows up later is still picked up by the next read.
+    pub fn warm_up() -> Self {
+        Self::new(
+            Duration::from_millis(Self::COLD_LAUNCH_STEP_MS),
+            Duration::from_millis(Self::WARM_UP_TOTAL_MS),
         )
     }
 
@@ -170,16 +211,145 @@ pub struct IntentRecord {
     pub dry_run: bool,
     /// Canonical launch shortcut sent, if any.
     pub shortcut: Option<String>,
+    /// The app entry (application user model ID) that was opened because no
+    /// `Skydive.exe` process existed, if any. Like `shortcut` it names what
+    /// the action was about to do: in Dry-Run nothing was opened, and
+    /// `result` says how it went. With both set, the app was opened first
+    /// and the shortcut followed because Skydive stayed in the background.
+    pub app_launch: Option<String>,
     /// Result returned to the caller.
     pub result: TargetResult,
 }
 
+impl IntentRecord {
+    /// True when the action had to bring Skydive up first, by its launch
+    /// shortcut or by opening the app.
+    pub fn launched(&self) -> bool {
+        self.shortcut.is_some() || self.app_launch.is_some()
+    }
+}
+
+/// How Skydive was brought up before an action, for the record.
+#[derive(Debug, Clone, Default)]
+struct LaunchTrace {
+    shortcut: Option<String>,
+    app: Option<String>,
+}
+
+impl LaunchTrace {
+    fn shortcut(spec: &ShortcutSpec) -> Self {
+        Self {
+            shortcut: Some(spec.canonical_string()),
+            app: None,
+        }
+    }
+
+    fn app(app_id: &str) -> Self {
+        Self {
+            shortcut: None,
+            app: Some(app_id.to_string()),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.shortcut.is_some() || self.app.is_some()
+    }
+}
+
+/// True for a state the launch can be decided from: Skydive is on screen and
+/// idle or listening, or a task with a title or a work label is running. A
+/// stop-only `TaskRunning` frame is not one: Skydive shows it for a moment
+/// while its voice session opens.
+fn launch_settled(report: &StateReport) -> bool {
+    matches!(
+        report.state,
+        SkydiveState::IdleNotListening | SkydiveState::Listening
+    ) || (report.state == SkydiveState::TaskRunning && !report.is_stop_only_task())
+}
+
+/// Why [`SkydiveController::warm_up_if_absent`] opened nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmUpSkip {
+    /// Dry-Run: nothing is ever opened.
+    DryRun,
+    /// No launcher is attached to this controller.
+    NoLauncher,
+    /// A `Skydive.exe` process exists (on screen or in the background), or
+    /// whether one exists could not be read.
+    NotAbsent,
+    /// The app was opened less than [`APP_REOPEN_GUARD_MS`] ago and is still
+    /// starting; it is not opened a second time.
+    OpenedRecently,
+}
+
+/// What [`SkydiveController::warm_up_if_absent`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WarmUp {
+    /// Nothing was opened.
+    Skipped(WarmUpSkip),
+    /// Windows accepted the request to open the app. `after` is the last
+    /// state read while waiting for it; see [`WarmUp::is_ready`].
+    Opened {
+        /// The app entry that was opened.
+        app_id: String,
+        /// The last report read during the bounded wait.
+        after: StateReport,
+    },
+    /// The app could not be opened. Nothing else was done.
+    Failed {
+        /// The app entry that was asked for.
+        app_id: String,
+        /// Why it was not opened.
+        error: AppLaunchError,
+    },
+}
+
+impl WarmUp {
+    /// True when the app was opened and its window was then seen: Skydive
+    /// is on screen (idle, listening or working).
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Opened { after, .. } if launch_settled(after))
+    }
+}
+
+/// The launcher of a controller that opens no app: the type a controller has
+/// until [`SkydiveController::with_app_launcher`] attaches a real one. It is
+/// never asked to open anything, and would refuse if it were.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoAppLauncher;
+
+impl SkydiveAppLauncher for NoAppLauncher {
+    fn app_id(&self) -> &str {
+        ""
+    }
+
+    fn launch(&mut self) -> Result<(), AppLaunchError> {
+        Err(AppLaunchError::Unsupported)
+    }
+}
+
+/// How long Skydive may stay in the background after its app was opened
+/// before the launch shortcut is sent to show its window, in milliseconds.
+/// While the app starts, the process exists for a moment before its window
+/// does; that moment must not count as "stayed in the background".
+pub const COLD_LAUNCH_STANDBY_GRACE_MS: u64 = 2_000;
+
+/// For how long after the Skydive app was opened it is not opened again, in
+/// milliseconds. An app that takes longer to start than one press waits for
+/// is still starting: another press within this time only waits for it.
+pub const APP_REOPEN_GUARD_MS: u64 = 30_000;
+
 /// Controller that drives Skydive through a [`SkydiveUiBackend`] and an
 /// optional user-configured launch shortcut.
 ///
-/// Generic over the UI backend and shortcut sender so both can be replaced
-/// with mocks in tests.
-pub struct SkydiveController<U: SkydiveUiBackend, S: ShortcutSender> {
+/// Generic over the UI backend, the shortcut sender and the app launcher so
+/// all three can be replaced with mocks in tests. The launcher defaults to
+/// [`NoAppLauncher`]: `SkydiveController<U, S>` never opens an app.
+pub struct SkydiveController<
+    U: SkydiveUiBackend,
+    S: ShortcutSender,
+    L: SkydiveAppLauncher = NoAppLauncher,
+> {
     uia: U,
     sender: S,
     launch_shortcut: Option<ShortcutSpec>,
@@ -187,10 +357,16 @@ pub struct SkydiveController<U: SkydiveUiBackend, S: ShortcutSender> {
     settle: SettlePolicy,
     start_settle: SettlePolicy,
     launch_settle: SettlePolicy,
+    cold_launch_settle: SettlePolicy,
+    warm_up_settle: SettlePolicy,
+    standby_grace: Duration,
+    app_launcher: Option<L>,
+    /// When Windows last accepted the request to open the app.
+    app_opened_at: Option<Instant>,
     log: Vec<IntentRecord>,
     last_observation: RefCell<Option<StateReport>>,
     /// The actual `Listening` report observed when the most recent
-    /// launch-shortcut `start_listening` confirmed.
+    /// `start_listening` that had to bring Skydive up confirmed.
     confirmed_launch_listening: Option<StateReport>,
 }
 
@@ -204,6 +380,10 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
     /// A stop is confirmed with [`SettlePolicy::production`]; a start and the
     /// launch shortcut with [`SettlePolicy::listening_start`]. See
     /// [`SkydiveController::with_settle_policy`].
+    ///
+    /// No app launcher is attached: without
+    /// [`SkydiveController::with_app_launcher`] the controller never opens
+    /// an app, whatever it observes.
     pub fn new(uia: U, sender: S, mode: ExecutionMode) -> Self {
         Self {
             uia,
@@ -213,19 +393,119 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
             settle: SettlePolicy::production(),
             start_settle: SettlePolicy::listening_start(),
             launch_settle: SettlePolicy::listening_start(),
+            cold_launch_settle: SettlePolicy::cold_launch(),
+            warm_up_settle: SettlePolicy::warm_up(),
+            standby_grace: Duration::from_millis(COLD_LAUNCH_STANDBY_GRACE_MS),
+            app_launcher: None,
+            app_opened_at: None,
             log: Vec::new(),
             last_observation: RefCell::new(None),
             confirmed_launch_listening: None,
         }
     }
 
-    /// Use `policy` for every confirming wait (after an Invoke and after the
-    /// launch shortcut).
+    /// Build a controller from the raw user setting
+    /// (`AppConfig::skydive_launch_shortcut`).
+    ///
+    /// `None` or blank means "no shortcut configured". Any non-blank value is
+    /// parsed and validated; an invalid value is an error instead of being
+    /// silently replaced by a default.
+    pub fn from_config_shortcut(
+        uia: U,
+        sender: S,
+        mode: ExecutionMode,
+        shortcut: Option<&str>,
+    ) -> Result<Self, ShortcutError> {
+        let parsed = match shortcut {
+            Some(text) if !text.trim().is_empty() => Some(ShortcutSpec::parse(text)?),
+            _ => None,
+        };
+        Ok(Self::new(uia, sender, mode).with_launch_shortcut(parsed))
+    }
+
+    /// Attach the launcher that opens the Skydive app when no `Skydive.exe`
+    /// process exists at all.
+    ///
+    /// On a press it is used only for that case, only in
+    /// [`ExecutionMode::Live`], only with a launch shortcut configured (the
+    /// user's "bring Skydive up for me" setting), and at most once per
+    /// press. While `Skydive.exe` waits in the background the launch
+    /// shortcut alone is sent, exactly as without a launcher.
+    ///
+    /// Apart from presses, [`SkydiveController::warm_up_if_absent`] uses it
+    /// for the same case when the caller asks for Skydive to be brought up
+    /// ahead of time.
+    pub fn with_app_launcher<L: SkydiveAppLauncher>(
+        self,
+        launcher: L,
+    ) -> SkydiveController<U, S, L> {
+        SkydiveController {
+            uia: self.uia,
+            sender: self.sender,
+            launch_shortcut: self.launch_shortcut,
+            mode: self.mode,
+            settle: self.settle,
+            start_settle: self.start_settle,
+            launch_settle: self.launch_settle,
+            cold_launch_settle: self.cold_launch_settle,
+            warm_up_settle: self.warm_up_settle,
+            standby_grace: self.standby_grace,
+            app_launcher: Some(launcher),
+            app_opened_at: self.app_opened_at,
+            log: self.log,
+            last_observation: self.last_observation,
+            confirmed_launch_listening: self.confirmed_launch_listening,
+        }
+    }
+}
+
+impl<U: SkydiveUiBackend, S: ShortcutSender, L: SkydiveAppLauncher> SkydiveController<U, S, L> {
+    /// Use `policy` for every confirming wait (after an Invoke, after the
+    /// launch shortcut and after opening the app).
     pub fn with_settle_policy(mut self, policy: SettlePolicy) -> Self {
         self.settle = policy;
         self.start_settle = policy;
         self.launch_settle = policy;
+        self.cold_launch_settle = policy;
+        self.warm_up_settle = policy;
         self
+    }
+
+    /// Use a separate policy for the wait after the Skydive app was opened
+    /// ahead of any press (see [`SkydiveController::warm_up_if_absent`]).
+    pub fn with_warm_up_settle_policy(mut self, policy: SettlePolicy) -> Self {
+        self.warm_up_settle = policy;
+        self
+    }
+
+    /// The policy used after the Skydive app was opened ahead of any press.
+    pub fn warm_up_settle_policy(&self) -> SettlePolicy {
+        self.warm_up_settle
+    }
+
+    /// Use a separate policy for the wait after the Skydive app was opened
+    /// with no `Skydive.exe` process running.
+    pub fn with_cold_launch_settle_policy(mut self, policy: SettlePolicy) -> Self {
+        self.cold_launch_settle = policy;
+        self
+    }
+
+    /// The policy used after the Skydive app was opened.
+    pub fn cold_launch_settle_policy(&self) -> SettlePolicy {
+        self.cold_launch_settle
+    }
+
+    /// Change how long Skydive may stay in the background after its app was
+    /// opened before the launch shortcut follows (see
+    /// [`COLD_LAUNCH_STANDBY_GRACE_MS`]).
+    pub fn with_standby_grace(mut self, grace: Duration) -> Self {
+        self.standby_grace = grace;
+        self
+    }
+
+    /// The app entry the attached launcher opens, if a launcher is attached.
+    pub fn app_launch_id(&self) -> Option<&str> {
+        self.app_launcher.as_ref().map(SkydiveAppLauncher::app_id)
     }
 
     /// Use a separate policy for the wait after invoking `Mic` (Skydive
@@ -266,25 +546,6 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
     /// Replace the configured launch shortcut.
     pub fn set_launch_shortcut(&mut self, launch_shortcut: Option<ShortcutSpec>) {
         self.launch_shortcut = launch_shortcut;
-    }
-
-    /// Build a controller from the raw user setting
-    /// (`AppConfig::skydive_launch_shortcut`).
-    ///
-    /// `None` or blank means "no shortcut configured". Any non-blank value is
-    /// parsed and validated; an invalid value is an error instead of being
-    /// silently replaced by a default.
-    pub fn from_config_shortcut(
-        uia: U,
-        sender: S,
-        mode: ExecutionMode,
-        shortcut: Option<&str>,
-    ) -> Result<Self, ShortcutError> {
-        let parsed = match shortcut {
-            Some(text) if !text.trim().is_empty() => Some(ShortcutSpec::parse(text)?),
-            _ => None,
-        };
-        Ok(Self::new(uia, sender, mode).with_launch_shortcut(parsed))
     }
 
     /// The execution mode.
@@ -345,7 +606,8 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
     }
 
     /// Take the `Listening` report observed when the most recent
-    /// launch-shortcut `start_listening` confirmed, if any.
+    /// `start_listening` that had to bring Skydive up (by the launch
+    /// shortcut or by opening the app) confirmed, if any.
     pub fn take_confirmed_launch_listening(&mut self) -> Option<StateReport> {
         self.confirmed_launch_listening.take()
     }
@@ -458,29 +720,41 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
         shortcut: Option<String>,
         result: TargetResult,
     ) -> TargetResult {
+        let launch = LaunchTrace {
+            shortcut,
+            app: None,
+        };
+        self.record_launch(action, state_before, dry_run, launch, result)
+    }
+
+    fn record_launch(
+        &mut self,
+        action: &'static str,
+        state_before: SkydiveState,
+        dry_run: bool,
+        launch: LaunchTrace,
+        result: TargetResult,
+    ) -> TargetResult {
         self.confirmed_launch_listening = None;
         self.log.push(IntentRecord {
             action,
             state_before,
             dry_run,
-            shortcut,
+            shortcut: launch.shortcut,
+            app_launch: launch.app,
             result: result.clone(),
         });
         result
     }
 
-    fn invoke_start(
-        &mut self,
-        state_before: SkydiveState,
-        shortcut: Option<String>,
-    ) -> TargetResult {
+    fn invoke_start(&mut self, state_before: SkydiveState, launch: LaunchTrace) -> TargetResult {
         let element = SkydiveElement::Mic;
         if self.mode == ExecutionMode::DryRun {
             let result = TargetResult::Rejected(format!(
                 "dry-run: would invoke '{}' in state {state_before}",
                 element.name()
             ));
-            return self.record("start_listening", state_before, true, shortcut, result);
+            return self.record_launch("start_listening", state_before, true, launch, result);
         }
         let mut confirmed_launch = None;
         let result = match self.uia.start_listening() {
@@ -488,7 +762,7 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
                 let after =
                     self.observe_until(self.start_settle, |state| state == SkydiveState::Listening);
                 if after.state == SkydiveState::Listening {
-                    if shortcut.is_some() {
+                    if launch.any() {
                         confirmed_launch = Some(after);
                     }
                     TargetResult::Confirmed
@@ -505,32 +779,64 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
                 TargetResult::Rejected(format!("could not invoke '{}': {error}", element.name()))
             }
         };
-        let result = self.record("start_listening", state_before, false, shortcut, result);
+        let result = self.record_launch("start_listening", state_before, false, launch, result);
         self.confirmed_launch_listening = confirmed_launch;
         result
     }
 
-    fn launch_and_start(&mut self) -> TargetResult {
+    /// Bring Skydive up from `NotRunning` and start listening.
+    ///
+    /// `process_present` is what the state was read with: `true` while
+    /// `Skydive.exe` waits in the background (the launch shortcut shows its
+    /// window), `false` when no process exists at all (the shortcut reaches
+    /// nothing, so the app is opened instead when a launcher is attached).
+    fn launch_and_start(&mut self, process_present: bool) -> TargetResult {
         let state_before = SkydiveState::NotRunning;
+        // The launch shortcut is the user's "bring Skydive up for me"
+        // setting. Without one nothing is sent and nothing is opened.
         let Some(spec) = self.launch_shortcut else {
             let result = TargetResult::Rejected(
                 "Skydive is not running and no launch shortcut is configured; set the launch shortcut in the settings (no default shortcut is assumed)".to_string(),
             );
             return self.record("start_listening", state_before, false, None, result);
         };
-        let shortcut = Some(spec.canonical_string());
+        if !process_present && self.app_launcher.is_some() {
+            return self.open_app_and_start(spec);
+        }
         if self.mode == ExecutionMode::DryRun {
             let result = TargetResult::Rejected(format!(
                 "dry-run: would send the configured launch shortcut {spec} and then invoke '{}'",
                 SkydiveElement::Mic.name()
             ));
-            return self.record("start_listening", state_before, true, shortcut, result);
+            let launch = LaunchTrace::shortcut(&spec);
+            return self.record_launch("start_listening", state_before, true, launch, result);
         }
+        self.send_shortcut_and_start(spec, LaunchTrace::default())
+    }
+
+    /// Send the launch shortcut once, wait for the window and start
+    /// listening. `launch` already names the app when the shortcut follows
+    /// an app that was opened and stayed in the background.
+    fn send_shortcut_and_start(
+        &mut self,
+        spec: ShortcutSpec,
+        mut launch: LaunchTrace,
+    ) -> TargetResult {
+        let state_before = SkydiveState::NotRunning;
+        let after_app = launch.app.is_some();
+        launch.shortcut = Some(spec.canonical_string());
         if let Err(error) = self.sender.send(&spec) {
-            let result = TargetResult::Rejected(format!(
-                "failed to send the configured launch shortcut {spec}: {error}"
-            ));
-            return self.record("start_listening", state_before, false, shortcut, result);
+            let detail = format!("failed to send the configured launch shortcut {spec}: {error}");
+            // With the app opened before, something was done: only that it
+            // led to listening is unknown.
+            let result = if after_app {
+                TargetResult::Unconfirmed(format!(
+                    "the Skydive app was opened and stayed in the background; {detail}"
+                ))
+            } else {
+                TargetResult::Rejected(detail)
+            };
+            return self.record_launch("start_listening", state_before, false, launch, result);
         }
         // The window needs a moment to appear. Wait (read-only) until the
         // state is one a decision can be made from. A stop-only TaskRunning
@@ -538,23 +844,18 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
         // explicit task title or work label) can appear transiently while the
         // launch shortcut is opening voice listening, so keep waiting for it
         // to settle instead of aborting early.
-        let after = self.observe_until_report(self.launch_settle, |report| {
-            matches!(
-                report.state,
-                SkydiveState::IdleNotListening | SkydiveState::Listening
-            ) || (report.state == SkydiveState::TaskRunning && !report.is_stop_only_task())
-        });
+        let after = self.observe_until_report(self.launch_settle, launch_settled);
         if after.state == SkydiveState::IdleNotListening {
-            return self.invoke_start(after.state, shortcut);
+            return self.invoke_start(after.state, launch);
         }
         if after.state == SkydiveState::Listening {
             // The shortcut itself opened Skydive already listening: the goal
             // is reached and observed, so nothing more is invoked.
-            let result = self.record(
+            let result = self.record_launch(
                 "start_listening",
                 state_before,
                 false,
-                shortcut,
+                launch,
                 TargetResult::Confirmed,
             );
             self.confirmed_launch_listening = Some(after);
@@ -564,11 +865,170 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> SkydiveController<U, S> {
             "launch shortcut {spec} sent, but Skydive is now {} ({}); retry when the window is idle",
             after.state, after.reason
         ));
-        self.record("start_listening", state_before, false, shortcut, result)
+        self.record_launch("start_listening", state_before, false, launch, result)
+    }
+
+    /// No `Skydive.exe` process exists: open the Skydive app once, wait for
+    /// it to come up and start listening.
+    ///
+    /// The app is opened at most once per press, not again within
+    /// [`APP_REOPEN_GUARD_MS`] of the last time, and never in Dry-Run. Once
+    /// Windows accepted the request, every outcome that is not a confirmed
+    /// start is `Unconfirmed` (something was done), never `Rejected`.
+    fn open_app_and_start(&mut self, spec: ShortcutSpec) -> TargetResult {
+        let state_before = SkydiveState::NotRunning;
+        let Some(launcher) = self.app_launcher.as_mut() else {
+            // Not reachable: the caller checked. Refuse rather than guess.
+            let result = TargetResult::Rejected("no app launcher is attached".to_string());
+            return self.record("start_listening", state_before, false, None, result);
+        };
+        let app_id = launcher.app_id().to_string();
+        let launch = LaunchTrace::app(&app_id);
+        if self.mode == ExecutionMode::DryRun {
+            let result = TargetResult::Rejected(format!(
+                "dry-run: would open the Skydive app ({app_id}) because no Skydive process is running, and then invoke '{}'",
+                SkydiveElement::Mic.name()
+            ));
+            return self.record_launch("start_listening", state_before, true, launch, result);
+        }
+        // An app that was opened a moment ago and has no process yet is
+        // still starting. It is not opened a second time: this press only
+        // waits for it.
+        let policy = self.cold_launch_settle;
+        let guard = Duration::from_millis(APP_REOPEN_GUARD_MS);
+        let now = (policy.now)();
+        let still_starting = self
+            .app_opened_at
+            .is_some_and(|opened| now.saturating_duration_since(opened) < guard);
+        let opened = if still_starting {
+            "the Skydive app was opened a moment ago and is not opened again"
+        } else {
+            if let Err(error) = launcher.launch() {
+                let result = TargetResult::Rejected(format!(
+                    "could not open the Skydive app ({app_id}): {error}; nothing else was sent"
+                ));
+                return self.record_launch("start_listening", state_before, false, launch, result);
+            }
+            self.app_opened_at = Some(now);
+            "opened the Skydive app"
+        };
+
+        // The app starts from nothing: first the process appears, then its
+        // window. Wait (read-only) for a state a decision can be made from.
+        // Two more things end the wait early: the UI is out of reach behind
+        // the integrity barrier (waiting cannot change that; the user has to
+        // connect), or Skydive has been sitting in the background for the
+        // whole grace period, so its window is not coming by itself.
+        let grace = self.standby_grace;
+        let standby_since = std::cell::Cell::new(None::<Instant>);
+        let after = self.observe_until_report(policy, |report| {
+            if report.is_background_standby() {
+                let now = (policy.now)();
+                let since = standby_since.get().unwrap_or(now);
+                standby_since.set(Some(since));
+                return now.saturating_duration_since(since) >= grace;
+            }
+            standby_since.set(None);
+            report.detail.uipi_blocked || launch_settled(report)
+        });
+
+        if after.state == SkydiveState::IdleNotListening {
+            return self.invoke_start(after.state, launch);
+        }
+        if after.state == SkydiveState::Listening {
+            // The app came up already listening: the goal is reached and
+            // observed, so nothing more is invoked.
+            let result = self.record_launch(
+                "start_listening",
+                state_before,
+                false,
+                launch,
+                TargetResult::Confirmed,
+            );
+            self.confirmed_launch_listening = Some(after);
+            return result;
+        }
+        if after.is_background_standby() {
+            // The app is running but shows no window: this is the state the
+            // launch shortcut is for. It is sent once; the app is not opened
+            // a second time.
+            return self.send_shortcut_and_start(spec, launch);
+        }
+        let result = if after.detail.uipi_blocked {
+            TargetResult::Unconfirmed(format!(
+                "{opened} ({app_id}), but Skydive runs at a higher integrity level and its window cannot be read or operated from here; connect to Skydive, then press again ({})",
+                after.reason
+            ))
+        } else {
+            TargetResult::Unconfirmed(format!(
+                "{opened} ({app_id}), but Skydive is now {} ({}); retry when the window is idle",
+                after.state, after.reason
+            ))
+        };
+        self.record_launch("start_listening", state_before, false, launch, result)
     }
 }
 
-impl<U: SkydiveUiBackend, S: ShortcutSender> ActionTarget for SkydiveController<U, S> {
+impl<U: SkydiveUiBackend, S: ShortcutSender, L: SkydiveAppLauncher> SkydiveController<U, S, L> {
+    /// Open the Skydive app ahead of any press when no `Skydive.exe` process
+    /// exists at all, and wait (read-only) for its window, so that the first
+    /// press finds Skydive already idle.
+    ///
+    /// This only brings the app up. It never invokes `Mic`, never sends the
+    /// launch shortcut and never starts listening, whatever state the app
+    /// comes up in; nothing is added to the intent log, which holds presses.
+    ///
+    /// The app is opened only in [`ExecutionMode::Live`], only with a
+    /// launcher attached, only when a fresh read says that no process exists
+    /// (an unreadable state is not taken for "absent"), and not within
+    /// [`APP_REOPEN_GUARD_MS`] of the last time it was opened. Opening it
+    /// here starts that same guard, so a press right afterwards waits for
+    /// the app instead of opening it again.
+    pub fn warm_up_if_absent(&mut self) -> WarmUp {
+        if self.mode == ExecutionMode::DryRun {
+            return WarmUp::Skipped(WarmUpSkip::DryRun);
+        }
+        if self.app_launcher.is_none() {
+            return WarmUp::Skipped(WarmUpSkip::NoLauncher);
+        }
+        if !self.observe().is_process_absent() {
+            return WarmUp::Skipped(WarmUpSkip::NotAbsent);
+        }
+        let policy = self.warm_up_settle;
+        let now = (policy.now)();
+        let guard = Duration::from_millis(APP_REOPEN_GUARD_MS);
+        if self
+            .app_opened_at
+            .is_some_and(|opened| now.saturating_duration_since(opened) < guard)
+        {
+            return WarmUp::Skipped(WarmUpSkip::OpenedRecently);
+        }
+        let Some(launcher) = self.app_launcher.as_mut() else {
+            return WarmUp::Skipped(WarmUpSkip::NoLauncher);
+        };
+        let app_id = launcher.app_id().to_string();
+        match launcher.launch() {
+            Ok(()) => {}
+            // A process appeared between the read and the request: Skydive
+            // is being brought up by someone else, which is the goal.
+            Err(AppLaunchError::AlreadyRunning) => {
+                return WarmUp::Skipped(WarmUpSkip::NotAbsent);
+            }
+            Err(error) => return WarmUp::Failed { app_id, error },
+        }
+        self.app_opened_at = Some(now);
+        // Read-only wait: the process appears first, then its window. A
+        // window that cannot be read from here ends the wait at once.
+        let after = self.observe_until_report(policy, |report| {
+            report.detail.uipi_blocked || launch_settled(report)
+        });
+        WarmUp::Opened { app_id, after }
+    }
+}
+
+impl<U: SkydiveUiBackend, S: ShortcutSender, L: SkydiveAppLauncher> ActionTarget
+    for SkydiveController<U, S, L>
+{
     type State = SkydiveState;
 
     fn name(&self) -> &str {
@@ -614,8 +1074,10 @@ impl<U: SkydiveUiBackend, S: ShortcutSender> ActionTarget for SkydiveController<
         let report = self.observe();
         let state_before = report.state;
         match state_before {
-            SkydiveState::IdleNotListening => self.invoke_start(state_before, None),
-            SkydiveState::NotRunning => self.launch_and_start(),
+            SkydiveState::IdleNotListening => {
+                self.invoke_start(state_before, LaunchTrace::default())
+            }
+            SkydiveState::NotRunning => self.launch_and_start(report.detail.process_present),
             SkydiveState::Listening => {
                 let result = TargetResult::Rejected(format!(
                     "Skydive is already listening; refusing to toggle ({})",
@@ -795,6 +1257,8 @@ mod tests {
         state_after_task_stop: SkydiveState,
         task_leaves_incomplete: bool,
         standby: bool,
+        /// `Skydive.exe` is running elevated and its window cannot be read.
+        blocked: bool,
         /// How many snapshots still show the old state after an invoke.
         settle_delay_snapshots: usize,
         /// A state change that becomes visible after some more snapshots.
@@ -818,6 +1282,7 @@ mod tests {
                 state_after_task_stop: SkydiveState::IdleNotListening,
                 task_leaves_incomplete: false,
                 standby: false,
+                blocked: false,
                 settle_delay_snapshots: 0,
                 deferred: None,
                 snapshots: 0,
@@ -840,6 +1305,7 @@ mod tests {
                 Some((state, 0)) => {
                     self.state = state;
                     self.standby = false;
+                    self.blocked = false;
                     self.complete = true;
                     self.deferred = None;
                 }
@@ -849,6 +1315,9 @@ mod tests {
         }
 
         fn snapshot(&self) -> UiSnapshot {
+            if self.blocked {
+                return fixtures::blocked_by_integrity(false, crate::CaptureState::Inactive);
+            }
             if self.standby {
                 return fixtures::standby();
             }
@@ -1011,6 +1480,56 @@ mod tests {
             }
             if let Some(callback) = &self.on_send {
                 callback(spec);
+            }
+            Ok(())
+        }
+    }
+
+    type LaunchCallback = Rc<dyn Fn()>;
+
+    /// The app entry the mock launcher claims to open. It is not the real
+    /// one: nothing here could open Skydive even by mistake.
+    const MOCK_APP_ID: &str = "Mock.Package_0000000000000!Skydive";
+
+    #[derive(Clone, Default)]
+    struct MockLauncher {
+        opened: Rc<Cell<usize>>,
+        on_launch: Option<LaunchCallback>,
+        fail: Option<AppLaunchError>,
+    }
+
+    impl MockLauncher {
+        fn with_callback(callback: impl Fn() + 'static) -> Self {
+            Self {
+                on_launch: Some(Rc::new(callback)),
+                ..Self::default()
+            }
+        }
+
+        fn failing(error: AppLaunchError) -> Self {
+            Self {
+                fail: Some(error),
+                ..Self::default()
+            }
+        }
+
+        fn opened(&self) -> usize {
+            self.opened.get()
+        }
+    }
+
+    impl SkydiveAppLauncher for MockLauncher {
+        fn app_id(&self) -> &str {
+            MOCK_APP_ID
+        }
+
+        fn launch(&mut self) -> Result<(), AppLaunchError> {
+            self.opened.set(self.opened.get() + 1);
+            if let Some(error) = self.fail.clone() {
+                return Err(error);
+            }
+            if let Some(callback) = &self.on_launch {
+                callback();
             }
             Ok(())
         }
@@ -1468,6 +1987,768 @@ mod tests {
         ));
         assert_eq!(sender.sent().len(), 1);
         assert!(ui.calls().is_empty());
+    }
+
+    // ----- No Skydive process at all: the app is opened instead -----
+
+    /// A controller with the launch shortcut set and a launcher attached,
+    /// on the test clock: the production waits, without any real waiting.
+    fn cold_controller(
+        ui: &MockUi,
+        sender: &MockSender,
+        launcher: &MockLauncher,
+        mode: ExecutionMode,
+    ) -> SkydiveController<MockUi, MockSender, MockLauncher> {
+        let on_test_clock = production_policy_without_waiting();
+        SkydiveController::from_config_shortcut(
+            ui.clone(),
+            sender.clone(),
+            mode,
+            Some("Ctrl+Shift+Space"),
+        )
+        .expect("valid shortcut")
+        .with_settle_policy(on_test_clock)
+        .with_cold_launch_settle_policy(
+            SettlePolicy::cold_launch()
+                .with_sleeper(recording_sleep)
+                .with_clock(test_now),
+        )
+        .with_warm_up_settle_policy(
+            SettlePolicy::warm_up()
+                .with_sleeper(recording_sleep)
+                .with_clock(test_now),
+        )
+        .with_app_launcher(launcher.clone())
+    }
+
+    #[test]
+    fn the_cold_launch_wait_is_200_ms_steps_for_at_most_10_s() {
+        let policy = SettlePolicy::cold_launch();
+        assert_eq!(policy.step(), Duration::from_millis(200));
+        assert_eq!(policy.total(), Duration::from_secs(10));
+        let controller = SkydiveController::new(
+            MockUi::new(SkydiveState::NotRunning),
+            MockSender::default(),
+            ExecutionMode::Live,
+        );
+        assert_eq!(
+            controller.cold_launch_settle_policy().total(),
+            policy.total()
+        );
+        // No launcher unless one is attached: nothing can be opened.
+        assert_eq!(controller.app_launch_id(), None);
+        assert_eq!(
+            controller
+                .with_app_launcher(MockLauncher::default())
+                .app_launch_id(),
+            Some(MOCK_APP_ID)
+        );
+    }
+
+    #[test]
+    fn with_no_skydive_process_the_app_is_opened_once_and_listening_starts() {
+        // The window appears four reads after the app was opened.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            shared.borrow_mut().deferred = Some((SkydiveState::IdleNotListening, 4));
+        });
+        let sender = MockSender::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        assert_eq!(launcher.opened(), 1);
+        // The shortcut reaches nothing without a process: it is not sent.
+        assert!(sender.sent().is_empty());
+        assert_eq!(ui.calls(), vec!["start_listening"]);
+        assert_eq!(slept().len(), 4);
+        let log = controller.intent_log();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].action, "start_listening");
+        assert_eq!(log[0].app_launch.as_deref(), Some(MOCK_APP_ID));
+        assert_eq!(log[0].shortcut, None);
+        assert!(log[0].launched());
+        assert!(!log[0].dry_run);
+        assert_eq!(log[0].result, TargetResult::Confirmed);
+        // The listening that was seen is kept for the display, as after the
+        // launch shortcut.
+        let seen = controller.take_confirmed_launch_listening();
+        assert_eq!(
+            seen.map(|report| report.state),
+            Some(SkydiveState::Listening)
+        );
+    }
+
+    #[test]
+    fn while_skydive_waits_in_the_background_only_the_shortcut_is_sent() {
+        // Whatever follows the shortcut, the app is never opened.
+        for after in [
+            None,
+            Some(SkydiveState::IdleNotListening),
+            Some(SkydiveState::Listening),
+            Some(SkydiveState::TaskRunning),
+        ] {
+            let ui = MockUi::new(SkydiveState::Unknown);
+            ui.handle().borrow_mut().standby = true;
+            let shared = ui.handle();
+            let sender = MockSender::with_callback(move |_| {
+                if let Some(state) = after {
+                    shared.borrow_mut().deferred = Some((state, 2));
+                }
+            });
+            let launcher = MockLauncher::default();
+            let mut with_launcher = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+            let result = with_launcher.start_listening();
+            assert_eq!(launcher.opened(), 0, "{after:?}");
+            assert_eq!(sender.sent().len(), 1, "{after:?}");
+            let record = with_launcher.intent_log()[0].clone();
+            assert_eq!(record.app_launch, None, "{after:?}");
+            assert_eq!(record.shortcut.as_deref(), Some("Ctrl+Shift+Space"));
+
+            // Exactly what a controller without any launcher does.
+            let plain_ui = MockUi::new(SkydiveState::Unknown);
+            plain_ui.handle().borrow_mut().standby = true;
+            let shared = plain_ui.handle();
+            let plain_sender = MockSender::with_callback(move |_| {
+                if let Some(state) = after {
+                    shared.borrow_mut().deferred = Some((state, 2));
+                }
+            });
+            let mut plain = SkydiveController::from_config_shortcut(
+                plain_ui.clone(),
+                plain_sender.clone(),
+                ExecutionMode::Live,
+                Some("Ctrl+Shift+Space"),
+            )
+            .expect("valid shortcut")
+            .with_settle_policy(production_policy_without_waiting());
+            assert_eq!(plain.start_listening(), result, "{after:?}");
+            assert_eq!(plain.intent_log(), &[record][..], "{after:?}");
+            assert_eq!(plain_ui.calls(), ui.calls(), "{after:?}");
+            assert_eq!(plain_sender.sent(), sender.sent(), "{after:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_launcher_no_process_still_means_the_shortcut_alone() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let mut controller = immediate_from_config(
+            ui.clone(),
+            sender.clone(),
+            ExecutionMode::Live,
+            Some("Ctrl+Shift+Space"),
+        )
+        .expect("valid shortcut");
+        assert!(controller.observe().is_process_absent());
+        assert!(matches!(
+            controller.start_listening(),
+            TargetResult::Unconfirmed(_)
+        ));
+        assert_eq!(sender.sent().len(), 1);
+        assert_eq!(controller.intent_log()[0].app_launch, None);
+    }
+
+    #[test]
+    fn the_app_is_opened_only_from_not_running_without_a_process() {
+        for state in [
+            SkydiveState::IdleNotListening,
+            SkydiveState::Listening,
+            SkydiveState::TaskRunning,
+            SkydiveState::Unknown,
+        ] {
+            let ui = MockUi::new(state);
+            let sender = MockSender::default();
+            let launcher = MockLauncher::default();
+            let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+            let _ = controller.start_listening();
+            let _ = controller.stop_listening();
+            let _ = controller.stop_task();
+            assert_eq!(launcher.opened(), 0, "{state}");
+            assert!(sender.sent().is_empty(), "{state}");
+        }
+        // Behind the integrity barrier the state is unknown, not "absent".
+        let ui = MockUi::new(SkydiveState::Unknown);
+        ui.handle().borrow_mut().blocked = true;
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        assert!(matches!(
+            controller.start_listening(),
+            TargetResult::Rejected(_)
+        ));
+        assert_eq!(launcher.opened(), 0);
+        // Stopping never opens anything, even with no process.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        let _ = controller.stop_listening();
+        let _ = controller.stop_task();
+        assert_eq!(launcher.opened(), 0);
+        assert!(sender.sent().is_empty());
+    }
+
+    #[test]
+    fn without_a_launch_shortcut_nothing_is_opened_and_nothing_is_sent() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = immediate_controller(ui.clone(), sender.clone(), ExecutionMode::Live)
+            .with_app_launcher(launcher.clone());
+        let result = controller.start_listening();
+        assert!(
+            matches!(result, TargetResult::Rejected(ref why) if why.contains("no launch shortcut")),
+            "{result:?}"
+        );
+        assert_eq!(launcher.opened(), 0);
+        assert!(sender.sent().is_empty());
+        assert_eq!(controller.intent_log()[0].app_launch, None);
+    }
+
+    #[test]
+    fn dry_run_never_opens_the_app_and_records_the_intent() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::DryRun);
+        let result = controller.start_listening();
+        assert!(
+            matches!(result, TargetResult::Rejected(ref why)
+                if why.starts_with("dry-run: would open the Skydive app")),
+            "{result:?}"
+        );
+        assert_eq!(launcher.opened(), 0);
+        assert!(sender.sent().is_empty());
+        assert!(ui.calls().is_empty());
+        assert!(slept().is_empty());
+        let record = &controller.intent_log()[0];
+        assert!(record.dry_run);
+        assert_eq!(record.app_launch.as_deref(), Some(MOCK_APP_ID));
+        assert_eq!(record.shortcut, None);
+        assert_eq!(controller.take_confirmed_launch_listening(), None);
+    }
+
+    #[test]
+    fn an_app_that_cannot_be_opened_is_refused_quietly_and_nothing_else_is_sent() {
+        for error in [
+            AppLaunchError::Activation {
+                hresult: 0x8027_0254_u32 as i32,
+                detail: "not installed".to_string(),
+            },
+            AppLaunchError::AlreadyRunning,
+            AppLaunchError::ProcessCheckFailed("denied".to_string()),
+            AppLaunchError::Unsupported,
+        ] {
+            let ui = MockUi::new(SkydiveState::NotRunning);
+            let sender = MockSender::default();
+            let launcher = MockLauncher::failing(error.clone());
+            let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+            let result = controller.start_listening();
+            assert!(
+                matches!(result, TargetResult::Rejected(ref why)
+                    if why.contains("could not open the Skydive app") && why.contains(&error.to_string())),
+                "{result:?}"
+            );
+            // One attempt, no retry, no shortcut as a substitute, no wait.
+            assert_eq!(launcher.opened(), 1);
+            assert!(sender.sent().is_empty());
+            assert!(ui.calls().is_empty());
+            assert!(slept().is_empty());
+            let record = &controller.intent_log()[0];
+            assert_eq!(record.app_launch.as_deref(), Some(MOCK_APP_ID));
+            assert!(!record.dry_run);
+        }
+    }
+
+    #[test]
+    fn an_app_that_comes_up_listening_is_confirmed_without_an_invoke() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            shared.borrow_mut().deferred = Some((SkydiveState::Listening, 3));
+        });
+        let sender = MockSender::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        // Nothing was invoked: a second toggle would have stopped listening.
+        assert!(ui.calls().is_empty());
+        assert!(sender.sent().is_empty());
+        assert_eq!(launcher.opened(), 1);
+        assert_eq!(slept().len(), 3);
+        assert_eq!(
+            controller
+                .take_confirmed_launch_listening()
+                .map(|report| report.state),
+            Some(SkydiveState::Listening)
+        );
+    }
+
+    #[test]
+    fn an_app_that_comes_up_out_of_reach_ends_the_wait_at_once() {
+        // Skydive runs elevated: its window appears but cannot be read.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            let mut state = shared.borrow_mut();
+            state.state = SkydiveState::Unknown;
+            state.blocked = true;
+        });
+        let sender = MockSender::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        let result = controller.start_listening();
+        assert!(
+            matches!(result, TargetResult::Unconfirmed(ref why)
+                if why.contains("opened the Skydive app") && why.contains("connect to Skydive")),
+            "{result:?}"
+        );
+        // Not a single pause: waiting cannot change who may read the window.
+        assert!(slept().is_empty());
+        assert!(ui.calls().is_empty());
+        assert!(sender.sent().is_empty());
+        assert_eq!(launcher.opened(), 1);
+        assert!(controller.observe().detail.uipi_blocked);
+    }
+
+    #[test]
+    fn an_app_that_stays_in_the_background_gets_the_shortcut_once() {
+        // The app starts but shows no window; the shortcut then shows it.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            shared.borrow_mut().standby = true;
+        });
+        let shared = ui.handle();
+        let sender = MockSender::with_callback(move |_| {
+            shared.borrow_mut().deferred = Some((SkydiveState::IdleNotListening, 2));
+        });
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        // The app once, the shortcut once, Mic once.
+        assert_eq!(launcher.opened(), 1);
+        assert_eq!(sender.sent().len(), 1);
+        assert_eq!(ui.calls(), vec!["start_listening"]);
+        // Two seconds in the background (ten pauses of 200 ms), then the
+        // usual wait for the window after the shortcut (two pauses).
+        let pauses = slept();
+        assert_eq!(pauses.len(), 12, "{pauses:?}");
+        assert_eq!(
+            pauses[..10].iter().sum::<Duration>(),
+            Duration::from_millis(COLD_LAUNCH_STANDBY_GRACE_MS)
+        );
+        let log = controller.intent_log();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].app_launch.as_deref(), Some(MOCK_APP_ID));
+        assert_eq!(log[0].shortcut.as_deref(), Some("Ctrl+Shift+Space"));
+        assert_eq!(log[0].result, TargetResult::Confirmed);
+        assert!(controller.take_confirmed_launch_listening().is_some());
+    }
+
+    #[test]
+    fn a_moment_in_the_background_while_the_app_starts_sends_no_shortcut() {
+        // The process is there before its window: that is not "stayed in
+        // the background".
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            let mut state = shared.borrow_mut();
+            state.standby = true;
+            state.deferred = Some((SkydiveState::IdleNotListening, 5));
+        });
+        let sender = MockSender::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        assert!(sender.sent().is_empty());
+        assert_eq!(launcher.opened(), 1);
+        assert_eq!(ui.calls(), vec!["start_listening"]);
+        assert_eq!(controller.intent_log()[0].shortcut, None);
+    }
+
+    #[test]
+    fn a_shortcut_that_fails_after_the_app_was_opened_is_unconfirmed_not_refused() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            shared.borrow_mut().standby = true;
+        });
+        let sender = MockSender::failing();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        let result = controller.start_listening();
+        // The app was opened: "nothing was done" would be wrong.
+        assert!(
+            matches!(result, TargetResult::Unconfirmed(ref why)
+                if why.contains("the Skydive app was opened") && why.contains("failed to send")),
+            "{result:?}"
+        );
+        assert_eq!(launcher.opened(), 1);
+        assert_eq!(sender.sent().len(), 1);
+        assert!(ui.calls().is_empty());
+    }
+
+    #[test]
+    fn an_app_that_never_comes_up_is_unconfirmed_after_ten_seconds_without_a_shortcut() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        let result = controller.start_listening();
+        assert!(
+            matches!(result, TargetResult::Unconfirmed(ref why)
+                if why.contains("opened the Skydive app")),
+            "{result:?}"
+        );
+        // 10 s in steps of 200 ms. No process ever appeared, so the shortcut
+        // would reach nothing: it is not sent, and the app is not reopened.
+        assert_eq!(slept().len(), 50);
+        assert_eq!(test_clock_elapsed(), Duration::from_secs(10));
+        assert_eq!(launcher.opened(), 1);
+        assert!(sender.sent().is_empty());
+        assert!(ui.calls().is_empty());
+        assert_eq!(controller.take_confirmed_launch_listening(), None);
+    }
+
+    #[test]
+    fn an_app_that_is_still_starting_is_not_opened_again_by_the_next_presses() {
+        // The app never shows up. Each press waits its ten seconds.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        let first = controller.start_listening();
+        assert!(
+            matches!(first, TargetResult::Unconfirmed(ref why) if why.starts_with("opened the Skydive app")),
+            "{first:?}"
+        );
+        assert_eq!(launcher.opened(), 1);
+        // 10 s and 20 s after it was opened: only waited for.
+        for _ in 0..2 {
+            let again = controller.start_listening();
+            assert!(
+                matches!(again, TargetResult::Unconfirmed(ref why)
+                    if why.starts_with("the Skydive app was opened a moment ago and is not opened again")),
+                "{again:?}"
+            );
+            assert_eq!(launcher.opened(), 1);
+        }
+        assert_eq!(
+            test_clock_elapsed(),
+            Duration::from_millis(APP_REOPEN_GUARD_MS)
+        );
+        // Half a minute later it is not "still starting" any more.
+        let later = controller.start_listening();
+        assert!(matches!(later, TargetResult::Unconfirmed(_)), "{later:?}");
+        assert_eq!(launcher.opened(), 2);
+        // Never a shortcut (no process to receive it), never an invoke.
+        assert!(sender.sent().is_empty());
+        assert!(ui.calls().is_empty());
+        // Every press is on record with the app it relied on.
+        assert!(controller
+            .intent_log()
+            .iter()
+            .all(|record| record.app_launch.as_deref() == Some(MOCK_APP_ID)));
+    }
+
+    #[test]
+    fn an_app_that_was_opened_a_moment_ago_and_now_shows_up_is_used_without_reopening() {
+        // The first press gave up after ten seconds; the window appears
+        // while the second press waits.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        assert!(matches!(
+            controller.start_listening(),
+            TargetResult::Unconfirmed(_)
+        ));
+        ui.handle().borrow_mut().deferred = Some((SkydiveState::IdleNotListening, 3));
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        assert_eq!(launcher.opened(), 1);
+        assert_eq!(ui.calls(), vec!["start_listening"]);
+        assert!(sender.sent().is_empty());
+    }
+
+    #[test]
+    fn an_app_that_comes_up_with_a_task_running_is_left_alone() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            shared.borrow_mut().deferred = Some((SkydiveState::TaskRunning, 2));
+        });
+        let sender = MockSender::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        let result = controller.start_listening();
+        assert!(matches!(result, TargetResult::Unconfirmed(_)), "{result:?}");
+        assert_eq!(slept().len(), 2);
+        assert!(ui.calls().is_empty());
+        assert!(sender.sent().is_empty());
+        assert_eq!(launcher.opened(), 1);
+    }
+
+    // --- opening the app ahead of any press ----------------------------------
+
+    #[test]
+    fn the_warm_up_wait_is_200_ms_steps_for_at_most_6_s() {
+        let policy = SettlePolicy::warm_up();
+        assert_eq!(policy.step(), Duration::from_millis(200));
+        assert_eq!(policy.total(), Duration::from_secs(6));
+        let controller = SkydiveController::new(
+            MockUi::new(SkydiveState::NotRunning),
+            MockSender::default(),
+            ExecutionMode::Live,
+        );
+        let used = controller.warm_up_settle_policy();
+        assert_eq!((used.step(), used.total()), (policy.step(), policy.total()));
+    }
+
+    #[test]
+    fn warming_up_opens_the_app_once_and_starts_nothing() {
+        // Whatever the app comes up as, it is only waited for: no Mic, no
+        // shortcut, nothing in the log of presses.
+        for (comes_up, ready) in [
+            (SkydiveState::IdleNotListening, true),
+            (SkydiveState::Listening, true),
+            (SkydiveState::TaskRunning, true),
+        ] {
+            let ui = MockUi::new(SkydiveState::NotRunning);
+            let shared = ui.handle();
+            let launcher = MockLauncher::with_callback(move || {
+                shared.borrow_mut().deferred = Some((comes_up, 4));
+            });
+            let sender = MockSender::default();
+            let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+
+            let outcome = controller.warm_up_if_absent();
+            assert_eq!(outcome.is_ready(), ready, "{comes_up:?}");
+            let WarmUp::Opened { app_id, after } = outcome else {
+                panic!("{comes_up:?}: {outcome:?}");
+            };
+            assert_eq!(app_id, MOCK_APP_ID);
+            assert_eq!(after.state, comes_up);
+            assert_eq!(launcher.opened(), 1, "{comes_up:?}");
+            assert_eq!(slept().len(), 4, "{comes_up:?}");
+            assert!(ui.calls().is_empty(), "{comes_up:?}");
+            assert!(sender.sent().is_empty(), "{comes_up:?}");
+            assert!(controller.intent_log().is_empty(), "{comes_up:?}");
+            assert!(controller.take_confirmed_launch_listening().is_none());
+        }
+    }
+
+    #[test]
+    fn warming_up_does_nothing_while_a_skydive_process_exists() {
+        // On screen in any state, or waiting in the background.
+        let mut cases: Vec<MockUi> = [
+            SkydiveState::IdleNotListening,
+            SkydiveState::Listening,
+            SkydiveState::TaskRunning,
+        ]
+        .into_iter()
+        .map(MockUi::new)
+        .collect();
+        let standby = MockUi::new(SkydiveState::Unknown);
+        standby.handle().borrow_mut().standby = true;
+        cases.push(standby);
+        // Out of reach behind the integrity barrier: a process exists.
+        let blocked = MockUi::new(SkydiveState::Unknown);
+        blocked.handle().borrow_mut().blocked = true;
+        cases.push(blocked);
+        // A window that could not be read completely is still a process.
+        let unreadable = MockUi::new(SkydiveState::IdleNotListening);
+        unreadable.handle().borrow_mut().complete = false;
+        cases.push(unreadable);
+
+        for (index, ui) in cases.into_iter().enumerate() {
+            let sender = MockSender::default();
+            let launcher = MockLauncher::default();
+            let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+            assert_eq!(
+                controller.warm_up_if_absent(),
+                WarmUp::Skipped(WarmUpSkip::NotAbsent),
+                "case {index}"
+            );
+            assert_eq!(launcher.opened(), 0, "case {index}");
+            assert!(slept().is_empty(), "case {index}");
+            assert!(ui.calls().is_empty(), "case {index}");
+            assert!(sender.sent().is_empty(), "case {index}");
+        }
+    }
+
+    #[test]
+    fn warming_up_never_opens_anything_in_dry_run_or_without_a_launcher() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut dry = cold_controller(&ui, &sender, &launcher, ExecutionMode::DryRun);
+        assert_eq!(dry.warm_up_if_absent(), WarmUp::Skipped(WarmUpSkip::DryRun));
+        assert_eq!(launcher.opened(), 0);
+        assert!(dry.intent_log().is_empty());
+
+        let mut plain = immediate_controller(
+            MockUi::new(SkydiveState::NotRunning),
+            sender.clone(),
+            ExecutionMode::Live,
+        );
+        assert_eq!(
+            plain.warm_up_if_absent(),
+            WarmUp::Skipped(WarmUpSkip::NoLauncher)
+        );
+        assert!(sender.sent().is_empty());
+        assert!(slept().is_empty());
+    }
+
+    #[test]
+    fn warming_up_needs_no_launch_shortcut_and_never_sends_one() {
+        // Only the press path is tied to the launch shortcut setting.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            shared.borrow_mut().deferred = Some((SkydiveState::IdleNotListening, 1));
+        });
+        let sender = MockSender::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        controller.set_launch_shortcut(None);
+        assert!(controller.warm_up_if_absent().is_ready());
+        assert_eq!(launcher.opened(), 1);
+        assert!(sender.sent().is_empty());
+        assert!(ui.calls().is_empty());
+    }
+
+    #[test]
+    fn a_warm_up_that_cannot_open_the_app_does_nothing_else() {
+        for error in [
+            AppLaunchError::Activation {
+                hresult: -2147009770,
+                detail: "not installed".to_string(),
+            },
+            AppLaunchError::ProcessCheckFailed("denied".to_string()),
+            AppLaunchError::Unsupported,
+        ] {
+            let ui = MockUi::new(SkydiveState::NotRunning);
+            let sender = MockSender::default();
+            let launcher = MockLauncher::failing(error.clone());
+            let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+            let outcome = controller.warm_up_if_absent();
+            assert!(!outcome.is_ready());
+            assert_eq!(
+                outcome,
+                WarmUp::Failed {
+                    app_id: MOCK_APP_ID.to_string(),
+                    error
+                }
+            );
+            assert_eq!(launcher.opened(), 1);
+            assert!(slept().is_empty());
+            assert!(ui.calls().is_empty());
+            assert!(sender.sent().is_empty());
+            // A failed request does not count as "opened a moment ago".
+            assert!(matches!(
+                controller.warm_up_if_absent(),
+                WarmUp::Failed { .. }
+            ));
+            assert_eq!(launcher.opened(), 2);
+        }
+    }
+
+    #[test]
+    fn a_process_that_appears_just_before_the_warm_up_is_not_a_failure() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::failing(AppLaunchError::AlreadyRunning);
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        assert_eq!(
+            controller.warm_up_if_absent(),
+            WarmUp::Skipped(WarmUpSkip::NotAbsent)
+        );
+        assert!(slept().is_empty());
+        assert!(sender.sent().is_empty());
+    }
+
+    #[test]
+    fn a_warm_up_that_sees_no_window_gives_up_after_6_s_without_a_shortcut() {
+        // Nothing shows up, or Skydive stays in the background: the wait
+        // runs out and nothing is sent.
+        for standby_after in [false, true] {
+            let ui = MockUi::new(SkydiveState::NotRunning);
+            let shared = ui.handle();
+            let launcher = MockLauncher::with_callback(move || {
+                shared.borrow_mut().standby = standby_after;
+            });
+            let sender = MockSender::default();
+            let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+            let outcome = controller.warm_up_if_absent();
+            assert!(!outcome.is_ready(), "{standby_after:?}");
+            assert!(matches!(outcome, WarmUp::Opened { .. }), "{outcome:?}");
+            assert_eq!(slept().len(), 30, "{standby_after:?}");
+            assert_eq!(test_clock_elapsed(), Duration::from_secs(6));
+            assert_eq!(launcher.opened(), 1);
+            assert!(sender.sent().is_empty(), "{standby_after:?}");
+            assert!(ui.calls().is_empty(), "{standby_after:?}");
+        }
+    }
+
+    #[test]
+    fn a_warm_up_behind_the_integrity_barrier_stops_waiting_at_once() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let shared = ui.handle();
+        let launcher = MockLauncher::with_callback(move || {
+            shared.borrow_mut().blocked = true;
+        });
+        let sender = MockSender::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        let outcome = controller.warm_up_if_absent();
+        assert!(!outcome.is_ready());
+        assert!(
+            matches!(outcome, WarmUp::Opened { ref after, .. } if after.detail.uipi_blocked),
+            "{outcome:?}"
+        );
+        assert!(slept().is_empty());
+        assert!(sender.sent().is_empty());
+    }
+
+    #[test]
+    fn a_press_right_after_a_warm_up_does_not_open_the_app_again() {
+        // The warm-up gave up after six seconds; the app is still starting.
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        assert!(matches!(
+            controller.warm_up_if_absent(),
+            WarmUp::Opened { .. }
+        ));
+        assert_eq!(launcher.opened(), 1);
+        // A second warm-up and a press inside the guard only wait.
+        assert_eq!(
+            controller.warm_up_if_absent(),
+            WarmUp::Skipped(WarmUpSkip::OpenedRecently)
+        );
+        ui.handle().borrow_mut().deferred = Some((SkydiveState::IdleNotListening, 3));
+        assert_eq!(controller.start_listening(), TargetResult::Confirmed);
+        assert_eq!(launcher.opened(), 1);
+        assert_eq!(ui.calls(), vec!["start_listening"]);
+        assert!(sender.sent().is_empty());
+    }
+
+    #[test]
+    fn a_warm_up_right_after_a_press_opened_the_app_does_not_open_it_again() {
+        let ui = MockUi::new(SkydiveState::NotRunning);
+        let sender = MockSender::default();
+        let launcher = MockLauncher::default();
+        let mut controller = cold_controller(&ui, &sender, &launcher, ExecutionMode::Live);
+        assert!(matches!(
+            controller.start_listening(),
+            TargetResult::Unconfirmed(_)
+        ));
+        assert_eq!(
+            controller.warm_up_if_absent(),
+            WarmUp::Skipped(WarmUpSkip::OpenedRecently)
+        );
+        assert_eq!(launcher.opened(), 1);
+        // Past the guard a still-absent Skydive may be opened again.
+        advance_test_clock(Duration::from_millis(APP_REOPEN_GUARD_MS));
+        assert!(matches!(
+            controller.warm_up_if_absent(),
+            WarmUp::Opened { .. }
+        ));
+        assert_eq!(launcher.opened(), 2);
     }
 
     #[test]

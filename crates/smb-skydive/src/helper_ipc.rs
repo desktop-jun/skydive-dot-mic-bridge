@@ -60,7 +60,7 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use crate::uia::{InvokeAction, UiError, UiSnapshot};
 
 /// Prefix shared by every helper pipe name.
-pub const PIPE_PREFIX: &str = r"\\.\pipe\smb-skydive-helper-";
+pub const PIPE_PREFIX: &str = r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-";
 
 /// Upper bound for a single protocol line (protects against a broken peer).
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -256,7 +256,7 @@ enum WaitTarget {
     Parent(HANDLE),
 }
 
-/// Generates a fresh random pipe name (`\\.\pipe\smb-skydive-helper-<32 hex>`).
+/// Generates a fresh random pipe name (`\\.\pipe\SkydiveDotMicBridge-skydive-helper-<32 hex>`).
 pub fn new_pipe_name() -> Result<String, HelperIpcError> {
     Ok(format!("{PIPE_PREFIX}{}", hex(&random_bytes(16)?)))
 }

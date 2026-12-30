@@ -3,7 +3,7 @@ name = "smb-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "OS-independent safety allowlist, transmitter identity attribution, gesture recognition and listening guard for the Skydive Mic Bridge."
+description = "OS-independent safety allowlist, transmitter identity attribution, gesture recognition and listening guard for the Skydive + Dot Mic Bridge."
 
 [dependencies]
 serde.workspace = true

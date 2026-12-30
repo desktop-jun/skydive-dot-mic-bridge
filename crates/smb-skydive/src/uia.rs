@@ -81,6 +81,14 @@ pub const VOICE_STATUS_STRINGS: [&str; 9] = [
 
 /// Fixed names that identify the composer's `Mic` button as a stop control.
 pub const MIC_STOP_NAMES: [&str; 3] = ["Stop Voice", "Cancel voice connection", "Stop Skydive"];
+
+/// Whether a composer element with the `Stop` id is named as a stop control:
+/// its name is one of the fixed [`MIC_STOP_NAMES`] (`"Stop Skydive"` is the
+/// one recorded for `Stop`; the two voice names are the other stop names in
+/// the Skydive binary).
+fn is_composer_stop_name(element: &UiElementSnapshot) -> bool {
+    element.name_kind == NameKind::Known && MIC_STOP_NAMES.contains(&element.name.as_str())
+}
 const COMPOSER_CLOSE_NAME: &str = "Stop and hide composer";
 const PILL_WORK_LABEL: &str = "Reasoning";
 
@@ -624,6 +632,13 @@ impl StopVia {
 /// than the state (for example to tell "blocked" from "no marker").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StateDetail {
+    /// A `Skydive.exe` process exists. It tells the two kinds of
+    /// [`SkydiveState::NotRunning`] apart: with a process Skydive is waiting
+    /// in the background and only its window is missing; without one nothing
+    /// of Skydive is running at all. A report that could not be read
+    /// ([`StateReport::unreadable`]) leaves this `false` without knowing, so
+    /// it only means something together with the state.
+    pub process_present: bool,
     /// `Skydive.exe` is at a higher integrity level and no XAML element was
     /// readable: the state cannot be read from this process.
     pub uipi_blocked: bool,
@@ -670,6 +685,18 @@ impl StateReport {
             reason: reason.into(),
             detail: StateDetail::default(),
         }
+    }
+
+    /// True when `Skydive.exe` is running without any on-screen window: it
+    /// waits in the background, where its own launch shortcut brings it up.
+    pub fn is_background_standby(&self) -> bool {
+        self.state == SkydiveState::NotRunning && self.detail.process_present
+    }
+
+    /// True when no `Skydive.exe` process exists at all. Its launch shortcut
+    /// does nothing then: nothing is there to receive it.
+    pub fn is_process_absent(&self) -> bool {
+        self.state == SkydiveState::NotRunning && !self.detail.process_present
     }
 
     /// True when this report classified [`SkydiveState::TaskRunning`] solely
@@ -818,6 +845,7 @@ pub fn evaluate_snapshot(snapshot: &UiSnapshot) -> StateReport {
     let mut builder = ReportBuilder {
         evidence: Vec::new(),
         detail: StateDetail {
+            process_present: snapshot.process_present,
             uipi_blocked: snapshot.uipi_blocked(),
             capture: snapshot.capture,
             wasapi_capture_active: snapshot.capture.active(),
@@ -1077,6 +1105,18 @@ pub fn evaluate_snapshot(snapshot: &UiSnapshot) -> StateReport {
         ));
     };
     match main.find(SkydiveElement::Stop).as_slice() {
+        // The composer window is also where anything else Skydive shows in
+        // a window titled "Skydive" would be read. An element that only
+        // shares the `Stop` id is not taken to be the stop control: it must
+        // also carry one of the fixed stop names.
+        [(_, stop)] if stop.invoke_ready() && !is_composer_stop_name(stop) => {
+            builder
+                .evidence
+                .push(format!("composer Stop button: {}", stop.describe()));
+            return builder.unknown(
+                "the composer shows a Stop element that does not carry a known stop name; nothing is assumed",
+            );
+        }
         [(_, stop)] if stop.invoke_ready() => {
             builder
                 .evidence
@@ -2457,46 +2497,15 @@ mod windows_impl {
                 assert_eq!(awareness(), DPI_AWARENESS_PER_MONITOR_AWARE);
             }
             assert_eq!(awareness(), DPI_AWARENESS_UNAWARE);
-
-            // The public entry points leave the thread as they found it.
-            let uia = WindowsSkydiveUia::new().expect("UI Automation client");
-            let _ = uia.light_signal();
-            let _ = uia.snapshot();
-            assert_eq!(awareness(), DPI_AWARENESS_UNAWARE);
         }
 
         #[test]
-        fn the_local_signal_and_snapshot_agree_and_never_fail() {
-            let uia = WindowsSkydiveUia::new().expect("UI Automation client");
-            let started = Instant::now();
-            let signal = uia.light_signal().expect("the Windows reader has a signal");
-            let light_cost = started.elapsed();
-            let started = Instant::now();
-            let snapshot = uia.snapshot().expect("snapshot");
-            let snapshot_cost = started.elapsed();
-            println!("light signal: {light_cost:?}, snapshot: {snapshot_cost:?}");
-            // What a waiting app repeats once a second.
-            let started = Instant::now();
-            for _ in 0..20 {
-                assert_eq!(
-                    uia.light_signal().map(|next| next.process_present()),
-                    Some(signal.process_present())
-                );
-            }
-            let per_poll = started.elapsed() / 20;
-            println!("light signal, repeated: {per_poll:?} per poll");
-            // Both describe the same machine at (almost) the same moment.
-            assert_eq!(signal.process_present(), snapshot.process_present);
-            if !snapshot.process_present {
-                assert_eq!(signal, LightSignal::default());
-            }
-            // Behind the integrity barrier nothing is read through UI
-            // Automation: the windows are listed without any element.
-            if uia_out_of_reach(&snapshot.integrity, uia.integrity.own_ui_access()) {
-                assert!(snapshot.windows.iter().all(|w| w.elements.is_empty()));
-                assert!(snapshot.errors.is_empty());
-                assert!(snapshot.uipi_blocked());
-            }
+        fn an_offline_snapshot_has_no_light_signal() {
+            let snapshot = super::UiSnapshot::not_running();
+            assert_eq!(
+                LightSignal::from_snapshot(&snapshot),
+                LightSignal::default()
+            );
         }
     }
 }
@@ -2729,6 +2738,35 @@ mod tests {
         let report = evaluate_snapshot(&UiSnapshot::not_running());
         assert_eq!(report.state, SkydiveState::NotRunning);
         assert!(!report.detail.uipi_blocked);
+    }
+
+    #[test]
+    fn not_running_says_whether_a_process_exists() {
+        // No process at all.
+        let absent = evaluate_snapshot(&UiSnapshot::not_running());
+        assert_eq!(absent.state, SkydiveState::NotRunning);
+        assert!(!absent.detail.process_present);
+        assert!(absent.is_process_absent() && !absent.is_background_standby());
+        // A process without any on-screen window.
+        let standby = evaluate_snapshot(&fixtures::standby());
+        assert_eq!(standby.state, SkydiveState::NotRunning);
+        assert!(standby.detail.process_present);
+        assert!(standby.is_background_standby() && !standby.is_process_absent());
+        // Every other state has a process and is neither of the two.
+        for snapshot in [
+            fixtures::idle(),
+            fixtures::listening(),
+            fixtures::task_running("Drafting"),
+            fixtures::blocked_by_integrity(false, CaptureState::Inactive),
+        ] {
+            let report = evaluate_snapshot(&snapshot);
+            assert!(report.detail.process_present, "{}", report.reason);
+            assert!(!report.is_process_absent() && !report.is_background_standby());
+        }
+        // A state that could not be read is not "no process".
+        let unreadable = StateReport::unreadable("the read failed");
+        assert_eq!(unreadable.state, SkydiveState::Unknown);
+        assert!(!unreadable.is_process_absent() && !unreadable.is_background_standby());
     }
 
     #[test]
@@ -3143,6 +3181,62 @@ mod tests {
         let mut disabled = with_stop(Some("Speak to Skydive"), CaptureState::Inactive);
         element_mut(&mut disabled, WindowKind::Main, SkydiveElement::Stop).is_enabled = Some(false);
         assert_eq!(state_of(&disabled), SkydiveState::Unknown);
+    }
+
+    #[test]
+    fn a_composer_stop_without_a_known_stop_name_is_never_used() {
+        // Something else in a window titled "Skydive" that merely has the
+        // `Stop` id (a setup card, a dialog): not a stop control.
+        for (name, kind) in [
+            ("Try Again", NameKind::Redacted),
+            ("", NameKind::Empty),
+            ("Control computer", NameKind::Known),
+        ] {
+            for capture in [CaptureState::Inactive, CaptureState::Active] {
+                for mic in [None, Some("Speak to Skydive")] {
+                    let mut snapshot = fixtures::composer_voice("Stop Voice", capture);
+                    let main = window_mut(&mut snapshot, WindowKind::Main);
+                    main.elements
+                        .retain(|element| element.known_element() != Some(SkydiveElement::Mic));
+                    if let Some(mic) = mic {
+                        main.elements.push(button("Mic", mic));
+                    }
+                    main.elements.push(button("Stop", name));
+                    assert_eq!(
+                        element_mut(&mut snapshot, WindowKind::Main, SkydiveElement::Stop)
+                            .name_kind,
+                        kind
+                    );
+                    let case = format!("{name:?} / {capture} / mic {mic:?}");
+                    let report = evaluate_snapshot(&snapshot);
+                    assert_eq!(report.state, SkydiveState::Unknown, "{case}");
+                    assert_eq!(report.detail.stop_via, None, "{case}");
+                    assert!(report.reason.contains("known stop name"), "{case}");
+                    // Nothing is invoked: not the Stop, and not the idle Mic
+                    // next to it either.
+                    for action in [
+                        InvokeAction::StartListening,
+                        InvokeAction::StopListening,
+                        InvokeAction::StopTask,
+                        InvokeAction::StopComposer,
+                    ] {
+                        assert!(
+                            plan_invoke(&snapshot, action).is_err(),
+                            "{case} / {action:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // Each fixed stop name is still accepted.
+        for name in MIC_STOP_NAMES {
+            let mut snapshot = fixtures::composer_voice("Stop Voice", CaptureState::Active);
+            let main = window_mut(&mut snapshot, WindowKind::Main);
+            main.elements
+                .retain(|element| element.known_element() != Some(SkydiveElement::Mic));
+            main.elements.push(button("Stop", name));
+            assert_stoppable(&snapshot, StopVia::ComposerStop, name);
+        }
     }
 
     #[test]

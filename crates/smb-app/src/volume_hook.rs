@@ -1,6 +1,6 @@
 //! アプリ稼働中だけ有効な DJI 由来 `VK_VOLUME_UP` (0xAF) の安全抑止フック.
 //!
-//! - 「下ボタンで Skydive を操作」（受信機接続済み＋下ボタン許可済み＋操作 ON）で
+//! - 「下ボタンで操作する」（受信機接続済み＋操作 ON。最初から ON）で
 //!   押下が有効に処理される構成、かつ実機ライブアダプタ稼働中のときだけ、
 //!   専用スレッドのメッセージループ上で
 //!   `SetWindowsHookExW(WH_KEYBOARD_LL, ...)` を設置する。音量アップ抑止は
@@ -11,15 +11,17 @@
 //! - 抑止するのは、HID COL01 の `06 01` 読み取り直後に 1 パルス分だけ武装した
 //!   ゲートを 1 回だけ消費できた場合に限る。通常モードの TX や他社キーボードの
 //!   音量＋キーはゲートが非武装のため必ず素通しされる。
-//! - 「下ボタンで Skydive を操作」の OFF・許可の取り消し・受信機の切断・アプリ終了
+//! - 「下ボタンで操作する」の OFF・受信機の切断・アプリ終了
 //!   （[`Drop`]）時は必ず
 //!   `UnhookWindowsHookEx` を呼び、専用スレッドを終了させて完全解放する。
 
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-use smb_core::volume_suppression::{monotonic_now_ms, VolumeSuppressionGate};
+use smb_core::volume_suppression::{VolumeSuppressionGate, DEFAULT_LL_WAIT_FOR_HID_MS};
+use smb_core::{tr, trf};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -33,6 +35,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const HC_ACTION_CODE: i32 = 0;
 /// `WM_KEYDOWN`（キー押下メッセージ）。
 const WM_KEYDOWN_CODE: usize = 0x0100;
+/// `WM_SYSKEYDOWN`（Alt 押下中などのキー押下メッセージ）。
+const WM_SYSKEYDOWN_CODE: usize = 0x0104;
 /// `WM_QUIT`（専用スレッドのメッセージループを抜けるための投稿）。
 const WM_QUIT_CODE: u32 = 0x0012;
 /// `VK_VOLUME_UP`（Windows の音量＋仮想キーコード）。
@@ -52,11 +56,13 @@ static HOOK_GATE: OnceLock<Arc<VolumeSuppressionGate>> = OnceLock::new();
 /// 消費できたときだけ `LRESULT(1)` を返して Windows の音量処理を止める。
 /// キーアップや 2 回目以降の押下はゲートが既に非武装なので素通しされる。
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION_CODE && wparam.0 == WM_KEYDOWN_CODE {
+    if code == HC_ACTION_CODE && (wparam.0 == WM_KEYDOWN_CODE || wparam.0 == WM_SYSKEYDOWN_CODE) {
         let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         if info.vkCode == VK_VOLUME_UP_CODE {
             if let Some(gate) = HOOK_GATE.get() {
-                if gate.should_suppress_volume_up(monotonic_now_ms()) {
+                if gate.should_suppress_volume_up_waiting(Duration::from_millis(
+                    DEFAULT_LL_WAIT_FOR_HID_MS,
+                )) {
                     // 1 パルスにつき 1 回だけ抑止する。Windows の既定音量処理へ
                     // 渡さないが、キーアップは通常どおり素通しされる。
                     return LRESULT(1);
@@ -82,11 +88,15 @@ impl VolumeUpHook {
     pub fn start(gate: Arc<VolumeSuppressionGate>) -> Result<Self, String> {
         if let Err(new_gate) = HOOK_GATE.set(gate) {
             let Some(existing) = HOOK_GATE.get() else {
-                return Err("音量＋抑止ゲートを初期化できません".to_string());
+                return Err(tr!(
+                    "音量＋抑止ゲートを初期化できません",
+                    "Couldn't initialize the Volume Up suppression gate"
+                )
+                .to_string());
             };
             if !Arc::ptr_eq(existing, &new_gate) {
                 return Err(
-                    "音量＋抑止フックは別のゲートで既に初期化済みのため設置できません".to_string(),
+                    tr!("音量＋抑止フックは別のゲートで既に初期化済みのため設置できません", "Couldn't install the Volume Up suppression hook: it was already initialized with another gate").to_string(),
                 );
             }
         }
@@ -95,7 +105,12 @@ impl VolumeUpHook {
         let join = thread::Builder::new()
             .name("smb-volume-hook".to_string())
             .spawn(move || run_hook_thread(ready_tx))
-            .map_err(|err| format!("音量＋抑止フックのスレッドを起動できません: {err}"))?;
+            .map_err(|err| {
+                trf!(
+                    "音量＋抑止フックのスレッドを起動できません: {err}",
+                    "Couldn't start the Volume Up suppression hook thread: {err}"
+                )
+            })?;
 
         match ready_rx.recv() {
             Ok(Ok(thread_id)) => Ok(Self {
@@ -108,7 +123,11 @@ impl VolumeUpHook {
             }
             Err(_) => {
                 let _ = join.join();
-                Err("音量＋抑止フックのスレッドが初期化前に終了しました".to_string())
+                Err(tr!(
+                    "音量＋抑止フックのスレッドが初期化前に終了しました",
+                    "The Volume Up suppression hook thread exited before it was initialized"
+                )
+                .to_string())
             }
         }
     }
@@ -141,7 +160,10 @@ fn run_hook_thread(ready: mpsc::SyncSender<Result<u32, String>>) {
     let hinst = match unsafe { GetModuleHandleW(None) } {
         Ok(module) => HINSTANCE(module.0),
         Err(err) => {
-            let _ = ready.send(Err(format!("GetModuleHandleW に失敗しました: {err}")));
+            let _ = ready.send(Err(trf!(
+                "GetModuleHandleW に失敗しました: {err}",
+                "GetModuleHandleW failed: {err}"
+            )));
             return;
         }
     };
@@ -158,8 +180,9 @@ fn run_hook_thread(ready: mpsc::SyncSender<Result<u32, String>>) {
         match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), hinst, 0) } {
             Ok(hook) => hook,
             Err(err) => {
-                let _ = ready.send(Err(format!(
-                    "SetWindowsHookExW(WH_KEYBOARD_LL) に失敗しました: {err}"
+                let _ = ready.send(Err(trf!(
+                    "SetWindowsHookExW(WH_KEYBOARD_LL) に失敗しました: {err}",
+                    "SetWindowsHookExW(WH_KEYBOARD_LL) failed: {err}"
                 )));
                 return;
             }

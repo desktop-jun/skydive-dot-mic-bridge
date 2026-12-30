@@ -1,4 +1,4 @@
-//! Read-only DJI protocol and adapter layer for the Skydive Mic Bridge.
+//! Read-only DJI protocol and adapter layer for the Skydive + Dot Mic Bridge.
 //!
 //! * [`duml`] parses DUML v1/v2 frames, decodes the receiver's passive state
 //!   pushes (TX status, identity, level, keepalive, v1 heartbeat) and the

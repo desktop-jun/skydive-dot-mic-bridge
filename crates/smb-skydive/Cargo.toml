@@ -3,7 +3,7 @@ name = "smb-skydive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Skydive integration for Skydive Mic Bridge: UI Automation state detection, controller and the helper pipe link"
+description = "Skydive integration for Skydive + Dot Mic Bridge: UI Automation state detection, controller and the helper pipe link"
 
 [dependencies]
 serde.workspace = true

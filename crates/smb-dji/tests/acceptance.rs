@@ -1,4 +1,4 @@
-//! Acceptance tests for the Skydive Mic Bridge (Phase B-1).
+//! Acceptance tests for the Skydive + Dot Mic Bridge (Phase B-1).
 //!
 //! Every test drives the public API only through mocks: [`MockReceiverAdapter`]
 //! for the receiver and [`FakeTarget`] for the Skydive side. The scenarios
@@ -23,10 +23,7 @@ use smb_core::target::{
 use smb_core::telemetry::TxTelemetry;
 use smb_dji::adapter::{AdapterEvent, MockReceiverAdapter};
 use smb_dji::duml::{build_get_version_v2, ReceiverModel};
-use smb_dji::engine::{
-    ActionOutcome, BridgeEngine, ConsentCancelReason, ConsentRefusal, EngineEvent,
-    CONSENT_SETTLE_MS, PRESS_TO_CONSENT_TIMEOUT_MS,
-};
+use smb_dji::engine::{ActionOutcome, BridgeEngine, EngineEvent};
 
 const IDENTITY_2TX: &str = "55 B8 04 CE 5A 02 00 03 00 5B 03 03 A8 00 01 00 00 00 00 12 01 00 00 02 52 58 30 30 30 30 30 30 30 30 30 30 30 31 04 00 00 00 00 06 41 31 42 32 43 33 06 00 00 00 00 0C 44 4A 49 20 4D 69 63 20 4D 69 6E 69 01 01 00 00 00 12 0A 00 01 03 54 58 31 30 30 30 30 30 30 30 30 30 30 31 04 01 00 00 00 06 44 34 45 35 46 36 06 01 00 00 00 0F 44 4A 49 20 4D 69 63 20 4D 69 6E 69 20 32 53 01 02 00 00 00 12 0B 00 02 04 54 58 32 30 30 30 30 30 30 30 30 30 30 31 04 02 00 00 00 06 41 37 42 38 43 39 06 02 00 00 00 0F 44 4A 49 20 4D 69 63 20 4D 69 6E 69 20 32 53 22 19";
 const STATUS_2TX: &str = "55 76 04 A6 5A 02 00 00 00 5B 03 03 66 00 03 00 00 00 00 20 28 35 F4 00 00 00 00 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00 52 00 00 00 02 01 00 00 00 1A 84 2B 04 30 00 78 00 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 02 00 00 00 1A 00 34 00 01 00 78 00 FA 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 47";
@@ -219,12 +216,25 @@ fn report(
     engine.poll()
 }
 
+/// Make sure the transmitter is on. A verified transmitter is on from the
+/// start, so the switch reports a change only when it had been turned off.
 fn set_skydive(engine: &mut Engine, tx: &TxId) {
+    let was_on = engine.config().tx_mode(tx) == TxMode::Skydive;
     let events = engine.set_tx_mode(tx, TxMode::Skydive);
-    assert!(events.iter().any(|event| matches!(
-        event,
-        EngineEvent::ModeChanged { tx_id, mode } if tx_id == tx && *mode == TxMode::Skydive
-    )));
+    assert_eq!(
+        events.iter().any(|event| matches!(
+            event,
+            EngineEvent::ModeChanged { tx_id, mode } if tx_id == tx && *mode == TxMode::Skydive
+        )),
+        !was_on
+    );
+    assert_eq!(engine.config().tx_mode(tx), TxMode::Skydive);
+}
+
+/// Turn the transmitter off, as the user does with its switch.
+fn set_normal(engine: &mut Engine, tx: &TxId) {
+    engine.set_tx_mode(tx, TxMode::Normal);
+    assert_eq!(engine.config().tx_mode(tx), TxMode::Normal);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,20 +340,23 @@ fn defaults_are_fail_closed() {
             Some("TXA00000000001"),
         )],
     );
-    // Master off and Transmitter Default Normal: denied twice over.
+    // Master off: denied whatever the transmitter's switch says.
     let events = engine.handle_button(lower_short("rx-1", TxSlot::Tx1, 100));
     assert!(fired_actions(&events).is_empty());
     assert_eq!(gate_denials(&events), vec![GateDenial::MasterDisabled]);
     assert!(engine.target().calls.is_empty());
 
-    // Master on, still Normal mode.
+    // Master on and the transmitter switched off: denied by its switch.
     engine.set_master_enabled(true);
+    let tx = serial_id("TXA00000000001");
+    assert_eq!(engine.config().tx_mode(&tx), TxMode::Skydive);
+    set_normal(&mut engine, &tx);
     let events = engine.handle_button(lower_short("rx-1", TxSlot::Tx1, 200));
     assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
     assert!(engine.target().calls.is_empty());
 
-    // Skydive mode, capability still unverified.
-    set_skydive(&mut engine, &serial_id("TXA00000000001"));
+    // Switched on again, capability still unverified.
+    set_skydive(&mut engine, &tx);
     let events = engine.handle_button(lower_short("rx-1", TxSlot::Tx1, 300));
     assert_eq!(
         gate_denials(&events),
@@ -488,7 +501,7 @@ fn a_start_confirmed_late_is_owned_like_a_start_confirmed_at_once() {
 }
 
 #[test]
-fn tx_b_alone_in_normal_mode_never_fires() {
+fn a_transmitter_switched_off_never_fires() {
     let mut engine = default_engine();
     verify_short_and_double(&mut engine);
     connect_rx(&mut engine, "rx-1", Some("RX1"));
@@ -507,12 +520,26 @@ fn tx_b_alone_in_normal_mode_never_fires() {
         engine.attribution_for("rx-1", TxSlot::Tx1),
         Some(TxAttribution::Verified { tx_id, .. }) if *tx_id == serial_id("TXB00000000002")
     ));
+    set_normal(&mut engine, &serial_id("TXB00000000002"));
 
     let events = engine.handle_button(lower_short("rx-1", TxSlot::Tx1, 1_000));
     assert!(fired_actions(&events).is_empty());
     assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
     assert!(engine.target().calls.is_empty());
     assert!(engine.guard().owned_by().is_none());
+
+    // Off is stored for that transmitter and survives a reload of the file.
+    let json = engine.config().to_json_string().expect("serialize");
+    let reloaded = AppConfig::from_json_str(&json).expect("parse");
+    assert_eq!(
+        reloaded.tx_mode(&serial_id("TXB00000000002")),
+        TxMode::Normal
+    );
+    // A transmitter that was never switched is on.
+    assert_eq!(
+        reloaded.tx_mode(&serial_id("TXC00000000003")),
+        TxMode::Skydive
+    );
 }
 
 #[test]
@@ -532,7 +559,8 @@ fn tx_a_and_tx_b_simultaneous_use_verified_per_tx_attribution() {
     let tx_a = serial_id("TXA00000000001");
     let tx_b = serial_id("TXB00000000002");
     set_skydive(&mut engine, &tx_a);
-    // TX B stays in Normal.
+    // TX B is switched off.
+    set_normal(&mut engine, &tx_b);
 
     assert!(matches!(
         engine.attribution_for("rx-1", TxSlot::Tx1),
@@ -543,7 +571,7 @@ fn tx_a_and_tx_b_simultaneous_use_verified_per_tx_attribution() {
         Some(TxAttribution::Verified { tx_id, .. }) if *tx_id == tx_b
     ));
 
-    // TX B in Normal mode never fires.
+    // TX B, switched off, never fires.
     let events = engine.handle_button(lower_short("rx-1", TxSlot::Tx2, 1_000));
     assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
     assert!(fired_actions(&events).is_empty());
@@ -652,6 +680,8 @@ fn mode_profiles_follow_tx_identity_across_slot_swap() {
     );
     let tx_a = serial_id("TXA00000000001");
     set_skydive(&mut engine, &tx_a);
+    // TX B is switched off; the switch follows the transmitter, not the slot.
+    set_normal(&mut engine, &serial_id("TXB00000000002"));
 
     // Swap the transmitters between slots: TX A is now in TX2, TX B in TX1.
     report(
@@ -668,7 +698,7 @@ fn mode_profiles_follow_tx_identity_across_slot_swap() {
         Some(TxAttribution::Verified { tx_id, .. }) if *tx_id == tx_a
     ));
 
-    // TX1 is now TX B (Normal): denied.
+    // TX1 is now TX B (switched off): denied.
     let events = engine.handle_button(lower_short("rx-1", TxSlot::Tx1, 1_000));
     assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
     assert!(engine.target().calls.is_empty());
@@ -1588,13 +1618,20 @@ fn passive_duml_stream_yields_routing_and_receiver_model_without_enabling_button
         Some(TxAttribution::Verified { tx_id, .. }) if *tx_id == tx2
     ));
 
-    // Stereo telemetry does not put any transmitter into Skydive mode: button
-    // actions stay denied while the mode is Normal.
+    // Stereo telemetry does not touch a transmitter's switch: transmitters
+    // that were switched off stay off when more telemetry arrives.
+    set_normal(&mut engine, &tx1);
+    set_normal(&mut engine, &tx2);
+    engine
+        .adapter_mut()
+        .feed_duml_hex("rx-duml", STATUS_2TX, 13)
+        .expect("feed status again");
+    engine.poll();
     let events = engine.handle_button(lower_short("rx-duml", TxSlot::Tx1, 1_000));
     assert!(fired_actions(&events).is_empty());
     assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
 
-    // Switching TX1 to Skydive allows only TX1 to act.
+    // Switching TX1 on again allows only TX1 to act.
     set_skydive(&mut engine, &tx1);
     let events = engine.handle_button(lower_short("rx-duml", TxSlot::Tx1, 2_000));
     let actions = fired_actions(&events);
@@ -1602,7 +1639,7 @@ fn passive_duml_stream_yields_routing_and_receiver_model_without_enabling_button
     assert_eq!(actions[0].tx_id, tx1);
     assert_eq!(actions[0].outcome, ActionOutcome::ListeningStarted);
 
-    // TX2 is still Normal.
+    // TX2 is still off.
     let events = engine.handle_button(lower_short("rx-duml", TxSlot::Tx2, 3_000));
     assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
     assert!(fired_actions(&events).is_empty());
@@ -1695,15 +1732,24 @@ fn rx_level_lower_short(rx: &str, timestamp_ms: u64) -> RawButtonEvent {
 }
 
 #[test]
-fn rx_level_hid_event_fails_closed_without_observation_or_rx_binding() {
+fn rx_level_hid_event_of_a_lone_receiver_is_attributed_to_the_receiver() {
+    // No transmitter is observed and nothing was registered: the press
+    // belongs to the receiver as a whole, with no permission step.
     let mut engine = default_engine();
     verify_short_and_double(&mut engine);
     connect_rx(&mut engine, "rx-1", None);
+    let scope = TxId::receiver_scope("rx-1").expect("receiver scope id");
     assert!(matches!(
         engine.probe_rx_attribution("rx-1"),
-        TxAttribution::Ambiguous { .. }
+        TxAttribution::Verified { tx_id, .. } if tx_id == scope
     ));
     let events = engine.handle_button(rx_level_lower_short("rx-1", 1_000));
+    let fired = fired_actions(&events);
+    assert_eq!(fired.len(), 1, "{events:?}");
+    assert_eq!(fired[0].tx_id, scope);
+
+    // A press said to come from a receiver that is not connected is not.
+    let events = engine.handle_button(rx_level_lower_short("rx-9", 5_000));
     assert!(fired_actions(&events).is_empty());
     assert!(gate_denials(&events).contains(&GateDenial::AttributionNotVerified));
 }
@@ -2045,12 +2091,11 @@ fn volume_suppression_effective_requires_single_verified_skydive_tx() {
 }
 
 // ---------------------------------------------------------------------
-// M1 Wave 1: receiver-unit persistent consent, press-to-consent, listening
-// time limit, telemetry, and the unified status model.
+// Receiver-unit control (on from the start, with a per-receiver switch),
+// listening time limit, telemetry, and the unified status model.
 // ---------------------------------------------------------------------
 
 const RX_HID: &str = r"\\?\HID#VID_2CA3&PID_4015&MI_03&Col01#7&1A2B3C4D&0&0000#{4d1e55b2}";
-const CONSENT_UNIX_MS: u64 = 1_800_000_000_000;
 
 /// Connect one HID-only receiver (no transmitter observation) with the
 /// short press verified, as on the real zero-driver setup.
@@ -2061,22 +2106,8 @@ fn hid_only_engine(target: FakeTarget) -> Engine {
     engine
 }
 
-/// Run the whole press-to-consent flow and return the receiver-scope id.
-fn consent_by_press(engine: &mut Engine, now_ms: u64) -> TxId {
-    let events = engine.begin_press_to_consent(now_ms, CONSENT_UNIX_MS);
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, EngineEvent::PressToConsentStarted { .. })),
-        "press-to-consent must start: {events:?}"
-    );
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, now_ms + 10));
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, EngineEvent::ReceiverConsentGranted { .. })),
-        "the press must grant consent: {events:?}"
-    );
+/// The identity a press of [`RX_HID`] is attributed to.
+fn receiver_scope_id() -> TxId {
     TxId::receiver_scope(RX_HID).expect("receiver scope id")
 }
 
@@ -2089,246 +2120,104 @@ fn feedback_reasons(events: &[EngineEvent]) -> Vec<Option<NoActionReason>> {
 }
 
 #[test]
-fn press_to_consent_first_press_grants_consent_and_never_fires_an_action() {
+fn the_first_press_of_a_connected_receiver_acts_with_no_permission_step() {
     let mut engine = hid_only_engine(FakeTarget::new());
 
-    // Before consent: a press is seen, refused, and explained.
-    assert_eq!(engine.press_readiness(), PressReadiness::NeedsConsent);
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, 500));
-    assert!(fired_actions(&events).is_empty());
-    assert_eq!(
-        feedback_reasons(&events),
-        vec![Some(NoActionReason::NeedsConsent)]
-    );
+    // Nothing is stored for the receiver, and it is ready all the same.
     assert!(engine.config().receiver_consents.is_empty());
-
-    let events = engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    assert!(matches!(
-        events.as_slice(),
-        [EngineEvent::PressToConsentStarted { rx_instance_id, deadline_ms }]
-            if rx_instance_id == RX_HID && *deadline_ms == 1_000 + PRESS_TO_CONSENT_TIMEOUT_MS
-    ));
-    assert_eq!(engine.press_readiness(), PressReadiness::ConsentPending);
-    assert!(engine.press_to_consent_pending().is_some());
-
-    // The first real press proves continuity and grants consent. It must not
-    // reach the target, not even after the double-tap window elapses.
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, 2_000));
-    assert_eq!(events.len(), 1, "{events:?}");
-    let EngineEvent::ReceiverConsentGranted {
-        rx_instance_id,
-        feedback,
-    } = &events[0]
-    else {
-        panic!("expected consent event, got {events:?}");
-    };
-    assert_eq!(rx_instance_id, RX_HID);
-    assert_eq!(feedback.kind, FeedbackKind::ConsentGranted);
-    assert!(events[0].changes_persistent_config());
-    assert!(fired_actions(&events).is_empty());
-    assert!(fired_actions(&engine.tick(10_000)).is_empty());
-    assert!(engine.target().calls.is_empty());
-    assert!(engine.press_to_consent_pending().is_none());
-
-    let consent = engine
-        .config()
-        .receiver_consent(RX_HID)
-        .expect("consent stored");
-    assert!(consent.button_control);
-    assert_eq!(consent.consented_at_unix_ms, CONSENT_UNIX_MS);
     assert!(engine.receiver_button_control(RX_HID));
     assert_eq!(engine.press_readiness(), PressReadiness::Ready);
+    assert!(engine.skydive_volume_suppression_effective());
 
-    // From the next press on, the button operates Skydive.
-    let scope = TxId::receiver_scope(RX_HID).unwrap();
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, 20_000));
+    // The very first press operates Skydive.
+    let scope = receiver_scope_id();
+    let events = engine.handle_button(rx_level_lower_short(RX_HID, 500));
     let fired = fired_actions(&events);
-    assert_eq!(fired.len(), 1);
+    assert_eq!(fired.len(), 1, "{events:?}");
     assert_eq!(fired[0].tx_id, scope);
     assert_eq!(fired[0].outcome, ActionOutcome::ListeningStarted);
     assert_eq!(engine.target().calls, vec!["start"]);
-    // Receiver consent never writes a per-TX profile.
-    assert!(engine.config().tx_profiles.is_empty());
-}
-
-#[test]
-fn a_bounce_right_after_the_consent_press_does_not_start_listening() {
-    let mut engine = hid_only_engine(FakeTarget::new());
-    engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    engine.handle_button(rx_level_lower_short(RX_HID, 2_000));
-
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, 2_000 + CONSENT_SETTLE_MS - 1));
-    assert!(fired_actions(&events).is_empty());
-    assert_eq!(
-        feedback_reasons(&events),
-        vec![Some(NoActionReason::ConsentJustGranted)]
-    );
-    assert!(fired_actions(&engine.tick(10_000)).is_empty());
-    assert!(engine.target().calls.is_empty());
-
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, 2_000 + CONSENT_SETTLE_MS));
-    assert_eq!(fired_actions(&events).len(), 1);
-}
-
-#[test]
-fn a_press_queued_before_the_consent_request_does_not_count() {
-    let mut engine = hid_only_engine(FakeTarget::new());
-    // The press happened before the user asked for consent and is still
-    // queued in the adapter when the request starts.
-    engine
-        .adapter_mut()
-        .push_event(AdapterEvent::Button(rx_level_lower_short(RX_HID, 900)));
-    let events = engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    assert!(events
+    let feedback = events
         .iter()
-        .all(|event| !matches!(event, EngineEvent::ReceiverConsentGranted { .. })));
-    assert!(events
-        .iter()
-        .any(|event| matches!(event, EngineEvent::PressToConsentStarted { .. })));
+        .find_map(EngineEvent::feedback)
+        .expect("every press yields feedback");
+    assert_eq!(feedback.kind, FeedbackKind::Done);
+
+    // Using the button writes nothing: no record for the receiver, no
+    // per-TX profile, and so nothing to save.
+    assert!(events.iter().all(|e| !e.changes_persistent_config()));
     assert!(engine.config().receiver_consents.is_empty());
-    assert!(engine.press_to_consent_pending().is_some());
-    assert!(engine.target().calls.is_empty());
+    assert!(engine.config().tx_profiles.is_empty());
+
+    // The next press, a moment later, stops it: no press is swallowed.
+    let events = engine.handle_button(rx_level_lower_short(RX_HID, 1_500));
+    let fired = fired_actions(&events);
+    assert_eq!(fired.len(), 1, "{events:?}");
+    assert_eq!(fired[0].outcome, ActionOutcome::ListeningStopped);
 }
 
 #[test]
-fn press_to_consent_is_refused_or_cancelled_when_continuity_cannot_be_proven() {
+fn the_checks_that_remain_still_keep_a_press_from_acting() {
     // No receiver.
     let mut engine = default_engine();
     verify_short_and_double(&mut engine);
-    let events = engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    assert!(matches!(
-        events.as_slice(),
-        [EngineEvent::PressToConsentRefused {
-            refusal: ConsentRefusal::NoReceiver
-        }]
-    ));
+    assert_eq!(engine.press_readiness(), PressReadiness::NoReceiver);
+    assert!(!engine.skydive_volume_suppression_effective());
+    let events = engine.handle_button(rx_level_lower_short(RX_HID, 1_000));
+    assert!(fired_actions(&events).is_empty());
 
     // Short press not verified for this receiver.
     let mut engine = default_engine();
     connect_rx(&mut engine, RX_HID, None);
-    let events = engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    assert!(matches!(
-        events.as_slice(),
-        [EngineEvent::PressToConsentRefused {
-            refusal: ConsentRefusal::CapabilityUnverified
-        }]
-    ));
+    assert_eq!(
+        engine.press_readiness(),
+        PressReadiness::CapabilityUnverified
+    );
+    assert!(!engine.skydive_volume_suppression_effective());
+    let events = engine.handle_button(rx_level_lower_short(RX_HID, 1_000));
+    assert!(fired_actions(&events).is_empty());
+    assert!(fired_actions(&engine.tick(10_000)).is_empty());
+    assert!(engine.target().calls.is_empty());
 
     // Two receivers.
     let mut engine = hid_only_engine(FakeTarget::new());
     connect_rx(&mut engine, "rx-2", None);
-    let events = engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    assert!(matches!(
-        events.as_slice(),
-        [EngineEvent::PressToConsentRefused {
-            refusal: ConsentRefusal::MultipleReceivers
-        }]
-    ));
-
-    // Individual transmitters are visible (Bulk access): presses are decided
-    // per transmitter, so a receiver-unit consent is not offered.
-    let mut engine = hid_only_engine(FakeTarget::new());
-    report(
-        &mut engine,
-        RX_HID,
-        None,
-        vec![observation(
-            RX_HID,
-            None,
-            TxSlot::Tx1,
-            Some("TXA00000000001"),
-        )],
+    assert_eq!(engine.press_readiness(), PressReadiness::MultipleReceivers);
+    assert!(!engine.skydive_volume_suppression_effective());
+    let events = engine.handle_button(rx_level_lower_short(RX_HID, 1_000));
+    assert!(fired_actions(&events).is_empty());
+    assert_eq!(
+        feedback_reasons(&events),
+        vec![Some(NoActionReason::MultipleReceivers)]
     );
-    let events = engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    assert!(matches!(
-        events.as_slice(),
-        [EngineEvent::PressToConsentRefused {
-            refusal: ConsentRefusal::TransmittersVisible
-        }]
-    ));
-    // ... and a transmitter that appears while waiting ends the request.
-    let mut engine = hid_only_engine(FakeTarget::new());
-    engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    report(
-        &mut engine,
-        RX_HID,
-        None,
-        vec![observation(
-            RX_HID,
-            None,
-            TxSlot::Tx1,
-            Some("TXA00000000001"),
-        )],
-    );
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, 2_000));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        EngineEvent::PressToConsentCancelled {
-            reason: ConsentCancelReason::TopologyChanged
-        }
-    )));
-    assert!(engine.config().receiver_consents.is_empty());
     assert!(engine.target().calls.is_empty());
 
-    // Pending requests end on: user cancel, timeout, a second receiver,
-    // unplug, suspend, resume. A later press then grants nothing.
-    type Ender = fn(&mut Engine) -> Vec<EngineEvent>;
-    let enders: [(Ender, ConsentCancelReason); 6] = [
-        (
-            |engine| engine.cancel_press_to_consent(),
-            ConsentCancelReason::UserCancelled,
-        ),
-        (
-            |engine| engine.tick(1_000 + PRESS_TO_CONSENT_TIMEOUT_MS),
-            ConsentCancelReason::TimedOut,
-        ),
-        (
-            |engine| connect_rx(engine, "rx-2", None),
-            ConsentCancelReason::TopologyChanged,
-        ),
-        (
-            |engine| {
-                engine.adapter_mut().disconnect_receiver(RX_HID);
-                engine.poll()
-            },
-            ConsentCancelReason::TopologyChanged,
-        ),
-        (
-            |engine| engine.on_system_suspend(),
-            ConsentCancelReason::SleepResume,
-        ),
-        (
-            |engine| engine.on_sleep_resume(),
-            ConsentCancelReason::SleepResume,
-        ),
-    ];
-    for (end, expected) in enders {
-        let mut engine = hid_only_engine(FakeTarget::new());
-        engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-        // Not yet expired one tick before the deadline.
-        assert!(engine
-            .tick(1_000 + PRESS_TO_CONSENT_TIMEOUT_MS - 1)
-            .is_empty());
-        let events = end(&mut engine);
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                EngineEvent::PressToConsentCancelled { reason } if *reason == expected
-            )),
-            "expected {expected:?}, got {events:?}"
-        );
-        assert!(engine.press_to_consent_pending().is_none());
-        let events = engine.handle_button(rx_level_lower_short(RX_HID, 100_000));
-        assert!(events
-            .iter()
-            .all(|event| !matches!(event, EngineEvent::ReceiverConsentGranted { .. })));
-        assert!(engine.config().receiver_consents.is_empty());
-        assert!(engine.target().calls.is_empty());
-    }
-
-    // The upper button and a long press never count as the consent press.
+    // Individual transmitters are visible (Bulk access): presses are decided
+    // per transmitter. A transmitter is on from the start and stays off once
+    // its own switch is turned off.
     let mut engine = hid_only_engine(FakeTarget::new());
-    engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
+    report(
+        &mut engine,
+        RX_HID,
+        None,
+        vec![observation(
+            RX_HID,
+            None,
+            TxSlot::Tx1,
+            Some("TXA00000000001"),
+        )],
+    );
+    assert_eq!(engine.press_readiness(), PressReadiness::Ready);
+    set_normal(&mut engine, &serial_id("TXA00000000001"));
+    assert_eq!(engine.press_readiness(), PressReadiness::ButtonControlOff);
+    assert!(!engine.skydive_volume_suppression_effective());
+    let events = engine.handle_button(rx_level_lower_short(RX_HID, 1_000));
+    assert!(fired_actions(&events).is_empty());
+    assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
+    assert!(engine.target().calls.is_empty());
+
+    // The upper button and a long press are never used.
+    let mut engine = hid_only_engine(FakeTarget::new());
     for raw in [
         raw_button(
             RX_HID,
@@ -2346,18 +2235,16 @@ fn press_to_consent_is_refused_or_cancelled_when_continuity_cannot_be_proven() {
         ),
     ] {
         let events = engine.handle_button(raw);
-        assert!(events
-            .iter()
-            .all(|event| !matches!(event, EngineEvent::ReceiverConsentGranted { .. })));
+        assert!(fired_actions(&events).is_empty(), "{events:?}");
     }
-    assert!(engine.config().receiver_consents.is_empty());
-    assert!(engine.press_to_consent_pending().is_some());
+    assert!(fired_actions(&engine.tick(10_000)).is_empty());
+    assert!(engine.target().calls.is_empty());
 }
 
 #[test]
-fn receiver_consent_survives_reconnect_sleep_resume_and_app_restart() {
+fn the_receiver_stays_usable_across_reconnect_sleep_resume_and_app_restart() {
     let mut engine = hid_only_engine(FakeTarget::new());
-    let scope = consent_by_press(&mut engine, 1_000);
+    let scope = receiver_scope_id();
 
     // Receiver unplugged and plugged back in.
     engine.adapter_mut().disconnect_receiver(RX_HID);
@@ -2373,8 +2260,8 @@ fn receiver_consent_survives_reconnect_sleep_resume_and_app_restart() {
         vec![ActionOutcome::ListeningStarted]
     );
 
-    // Sleep and resume: the owned session is stopped for safety, the
-    // consent stays.
+    // Sleep and resume: the owned session is stopped for safety, and the
+    // receiver is usable again afterwards.
     engine.on_system_suspend();
     let events = engine.on_sleep_resume();
     assert!(guard_events(&events)
@@ -2402,7 +2289,7 @@ fn receiver_consent_survives_reconnect_sleep_resume_and_app_restart() {
     assert_eq!(fired.len(), 1, "{events:?}");
     assert_eq!(fired[0].outcome, ActionOutcome::ListeningStarted);
 
-    // The instance id's letter case does not matter for the consent key.
+    // The instance id's letter case does not matter for the receiver key.
     let mut upper: Engine = BridgeEngine::new(
         MockReceiverAdapter::new(),
         FakeTarget::new(),
@@ -2414,7 +2301,7 @@ fn receiver_consent_survives_reconnect_sleep_resume_and_app_restart() {
     let events = upper.handle_button(rx_level_lower_short(&rx_upper, 1_000));
     assert_eq!(fired_actions(&events).len(), 1);
 
-    // A different receiver has no consent.
+    // A receiver that was never connected before is on as well.
     let mut other: Engine = BridgeEngine::new(
         MockReceiverAdapter::new(),
         FakeTarget::new(),
@@ -2422,15 +2309,41 @@ fn receiver_consent_survives_reconnect_sleep_resume_and_app_restart() {
     );
     verify_short_and_double(&mut other);
     connect_rx(&mut other, "another-receiver", None);
+    assert_eq!(other.press_readiness(), PressReadiness::Ready);
     let events = other.handle_button(rx_level_lower_short("another-receiver", 1_000));
+    assert_eq!(fired_actions(&events).len(), 1);
+
+    // Off is what survives a restart, a re-plug and a sleep: the switch is
+    // the user's, and nothing but the user turns it back on.
+    let mut engine = hid_only_engine(FakeTarget::new());
+    assert!(!engine.set_receiver_button_control(RX_HID, false).is_empty());
+    engine.adapter_mut().disconnect_receiver(RX_HID);
+    engine.poll();
+    connect_rx(&mut engine, RX_HID, None);
+    assert_eq!(engine.press_readiness(), PressReadiness::ButtonControlOff);
+    engine.on_system_suspend();
+    engine.on_sleep_resume();
+    connect_rx(&mut engine, RX_HID, None);
+    assert_eq!(engine.press_readiness(), PressReadiness::ButtonControlOff);
+    let json = engine.config().to_json_string().expect("serialize config");
+    let restored = AppConfig::from_json_str(&json).expect("load config");
+    let mut restarted: Engine =
+        BridgeEngine::new(MockReceiverAdapter::new(), FakeTarget::new(), restored);
+    verify_short_and_double(&mut restarted);
+    connect_rx(&mut restarted, RX_HID, None);
+    assert_eq!(
+        restarted.press_readiness(),
+        PressReadiness::ButtonControlOff
+    );
+    let events = restarted.handle_button(rx_level_lower_short(RX_HID, 1_000));
     assert!(fired_actions(&events).is_empty());
-    assert_eq!(other.press_readiness(), PressReadiness::NeedsConsent);
+    assert!(restarted.target().calls.is_empty());
 }
 
 #[test]
-fn only_an_explicit_switch_off_or_revoke_disables_a_consented_receiver() {
+fn only_the_switch_turns_a_receiver_off_and_on_again() {
     let mut engine = hid_only_engine(FakeTarget::new());
-    let scope = consent_by_press(&mut engine, 1_000);
+    let scope = receiver_scope_id();
     let events = engine.handle_button(rx_level_lower_short(RX_HID, 10_000));
     assert_eq!(fired_actions(&events).len(), 1);
     assert_eq!(engine.target().state, SkydiveState::Listening);
@@ -2454,10 +2367,16 @@ fn only_an_explicit_switch_off_or_revoke_disables_a_consented_receiver() {
         feedback_reasons(&events),
         vec![Some(NoActionReason::ButtonControlOff)]
     );
-    // The consent record is kept while switched off.
-    assert!(engine.config().receiver_consent(RX_HID).is_some());
+    // Off is stored for this receiver (it had no record before).
+    assert!(engine
+        .config()
+        .receiver_consent(RX_HID)
+        .is_some_and(|record| !record.button_control));
+    assert!(!engine.skydive_volume_suppression_effective());
+    // Switching off twice changes nothing more.
+    assert!(engine.set_receiver_button_control(RX_HID, false).is_empty());
 
-    // Switching back on needs no new press. `set_tx_mode` on the receiver
+    // Switching back on needs nothing else. `set_tx_mode` on the receiver
     // scope is the same switch.
     assert!(!engine.set_tx_mode(&scope, TxMode::Skydive).is_empty());
     assert!(engine.receiver_button_control(RX_HID));
@@ -2465,27 +2384,23 @@ fn only_an_explicit_switch_off_or_revoke_disables_a_consented_receiver() {
     let events = engine.handle_button(rx_level_lower_short(RX_HID, 30_000));
     assert_eq!(fired_actions(&events).len(), 1);
 
-    // Revoking removes the record; a press-to-consent is needed again, and
-    // the switch alone can never create a consent.
-    let events = engine.revoke_receiver_consent(RX_HID);
-    assert!(events
-        .iter()
-        .any(|event| matches!(event, EngineEvent::ReceiverConsentRevoked { .. })));
-    assert!(engine.config().receiver_consent(RX_HID).is_none());
-    assert!(engine.set_receiver_button_control(RX_HID, true).is_empty());
-    assert!(engine.set_tx_mode(&scope, TxMode::Skydive).is_empty());
-    assert!(engine.config().receiver_consents.is_empty());
-    assert_eq!(engine.press_readiness(), PressReadiness::NeedsConsent);
-    let events = engine.handle_button(rx_level_lower_short(RX_HID, 40_000));
-    assert!(fired_actions(&events).is_empty());
+    // On is the state a receiver starts in, so switching a receiver on that
+    // was never switched off changes nothing and stores nothing.
+    let mut fresh = hid_only_engine(FakeTarget::new());
+    assert!(fresh.set_receiver_button_control(RX_HID, true).is_empty());
+    assert!(fresh.set_tx_mode(&scope, TxMode::Skydive).is_empty());
+    assert!(fresh.config().receiver_consents.is_empty());
+    // A receiver that can't be named has no switch.
+    assert!(fresh.set_receiver_button_control("  ", false).is_empty());
+    assert!(fresh.config().receiver_consents.is_empty());
 }
 
 #[test]
-fn receiver_consent_does_not_override_per_transmitter_attribution() {
-    // With transmitter observations (Bulk access), the legacy serial path
-    // decides; the receiver consent neither fires nor is deleted.
+fn the_receiver_switch_does_not_override_per_transmitter_attribution() {
+    // With transmitter observations (Bulk access), the per-transmitter path
+    // decides: the press belongs to that transmitter and follows its own
+    // switch, and the receiver's switch is left as it was.
     let mut engine = hid_only_engine(FakeTarget::new());
-    consent_by_press(&mut engine, 1_000);
     let events = engine.handle_button(rx_level_lower_short(RX_HID, 10_000));
     assert_eq!(fired_actions(&events).len(), 1);
     assert_eq!(engine.target().state, SkydiveState::Listening);
@@ -2510,14 +2425,28 @@ fn receiver_consent_does_not_override_per_transmitter_attribution() {
             ..
         }
     )));
+    let tx_a = serial_id("TXA00000000001");
     let events = engine.handle_button(rx_level_lower_short(RX_HID, 20_000));
+    let actions = fired_actions(&events);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].tx_id, tx_a);
+    assert_eq!(engine.guard().owned_by(), Some(&tx_a));
+
+    // Switching that transmitter off stops what its press started and keeps
+    // the next press from acting.
+    let events = engine.set_tx_mode(&tx_a, TxMode::Normal);
+    assert!(guard_events(&events)
+        .iter()
+        .any(|guard| guard_confirmed(guard)));
+    assert_eq!(engine.guard().owned_by(), None);
+    let events = engine.handle_button(rx_level_lower_short(RX_HID, 30_000));
     assert!(fired_actions(&events).is_empty());
     assert_eq!(gate_denials(&events), vec![GateDenial::ModeIsNormal]);
-    assert!(engine.config().receiver_consent(RX_HID).is_some());
+    assert!(engine.receiver_button_control(RX_HID));
+    assert!(engine.config().receiver_consents.is_empty());
 
-    // Two receivers: still fail-closed even though one is consented.
+    // Two receivers: still fail-closed even though each would be on alone.
     let mut engine = hid_only_engine(FakeTarget::new());
-    consent_by_press(&mut engine, 1_000);
     connect_rx(&mut engine, "rx-2", None);
     assert_eq!(engine.press_readiness(), PressReadiness::MultipleReceivers);
     let events = engine.handle_button(rx_level_lower_short(RX_HID, 10_000));
@@ -2531,7 +2460,6 @@ fn receiver_consent_does_not_override_per_transmitter_attribution() {
 #[test]
 fn listening_time_limit_stops_the_app_owned_session_after_ten_minutes() {
     let mut engine = hid_only_engine(FakeTarget::new());
-    consent_by_press(&mut engine, 1_000);
     assert_eq!(engine.config().max_listening_minutes, Some(10));
     assert_eq!(engine.listening_time_remaining_ms(), None);
 
@@ -2571,7 +2499,6 @@ fn listening_time_limit_warns_when_the_stop_is_not_confirmed_and_backs_off() {
     let mut target = FakeTarget::new();
     target.stop_confirmed = false;
     let mut engine = hid_only_engine(target);
-    consent_by_press(&mut engine, 1_000);
     engine.tick(60_000);
     engine.handle_button(rx_level_lower_short(RX_HID, 60_000));
     assert_eq!(engine.target().calls, vec!["start"]);
@@ -2604,14 +2531,12 @@ fn listening_time_limit_warns_when_the_stop_is_not_confirmed_and_backs_off() {
 fn listening_time_limit_never_touches_manual_sessions_and_can_be_disabled() {
     // A session the user started by hand is not owned and is never stopped.
     let mut engine = hid_only_engine(FakeTarget::with_state(SkydiveState::Listening));
-    consent_by_press(&mut engine, 1_000);
     assert!(guard_events(&engine.tick(10_000_000)).is_empty());
     assert!(engine.target().calls.is_empty());
 
     // An app session that the user ended by hand, followed by a manual
     // session: the limit must not stop the manual one.
     let mut engine = hid_only_engine(FakeTarget::new());
-    consent_by_press(&mut engine, 1_000);
     engine.tick(60_000);
     engine.handle_button(rx_level_lower_short(RX_HID, 60_000));
     engine.target_mut().state = SkydiveState::IdleNotListening;
@@ -2622,7 +2547,6 @@ fn listening_time_limit_never_touches_manual_sessions_and_can_be_disabled() {
 
     // Disabled limit.
     let mut engine = hid_only_engine(FakeTarget::new());
-    consent_by_press(&mut engine, 1_000);
     engine.set_max_listening_minutes(None);
     engine.tick(60_000);
     engine.handle_button(rx_level_lower_short(RX_HID, 60_000));
@@ -2724,7 +2648,6 @@ fn status_sentence_matches_what_a_press_actually_does() {
         ] {
             let mut engine = hid_only_engine(FakeTarget::with_state(state));
             engine.set_smart_single_press(smart);
-            consent_by_press(&mut engine, 1_000);
             let status = derive_bridge_status(&StatusFacts {
                 readiness: engine.press_readiness(),
                 skydive: state,
@@ -2780,6 +2703,7 @@ fn status_sentence_matches_what_a_press_actually_does() {
 
     // Receiver-side reasons: a press that is refused is never shown green.
     let mut engine = hid_only_engine(FakeTarget::new());
+    assert!(!engine.set_receiver_button_control(RX_HID, false).is_empty());
     let facts = |engine: &Engine| StatusFacts {
         readiness: engine.press_readiness(),
         skydive: SkydiveState::IdleNotListening,
@@ -2793,12 +2717,7 @@ fn status_sentence_matches_what_a_press_actually_does() {
     let status = derive_bridge_status(&facts(&engine));
     assert_ne!(status.state, BridgeVisualState::Ready);
     assert_eq!(status.next_press, NextPress::Nothing);
-    engine.begin_press_to_consent(1_000, CONSENT_UNIX_MS);
-    assert_eq!(
-        derive_bridge_status(&facts(&engine)).next_press,
-        NextPress::GrantConsent
-    );
-    engine.handle_button(rx_level_lower_short(RX_HID, 2_000));
+    assert!(!engine.set_receiver_button_control(RX_HID, true).is_empty());
     assert_eq!(
         derive_bridge_status(&facts(&engine)).state,
         BridgeVisualState::Ready
@@ -2816,7 +2735,6 @@ fn unconfirmed_press_stop_raises_the_red_alert_until_cleared() {
     let mut target = FakeTarget::with_state(SkydiveState::Listening);
     target.stop_confirmed = false;
     let mut engine = hid_only_engine(target);
-    consent_by_press(&mut engine, 1_000);
     let events = engine.handle_button(rx_level_lower_short(RX_HID, 10_000));
     let feedback = events
         .iter()
@@ -2838,4 +2756,41 @@ fn unconfirmed_press_stop_raises_the_red_alert_until_cleared() {
 
     engine.acknowledge_stop_unconfirmed();
     assert!(!engine.stop_unconfirmed());
+}
+
+#[test]
+fn presses_queued_while_the_caller_was_kept_waiting_can_be_dropped_and_the_rest_is_processed() {
+    let mut engine = default_engine();
+    engine
+        .adapter_mut()
+        .connect_receiver("rx-1", Some("RX000000000001"));
+    engine
+        .adapter_mut()
+        .push_event(AdapterEvent::Button(lower_short("rx-1", TxSlot::Tx1, 10)));
+    engine
+        .adapter_mut()
+        .push_event(AdapterEvent::Button(lower_short("rx-1", TxSlot::Tx1, 20)));
+
+    let (events, dropped) = engine.poll_discarding_buttons();
+    // Both presses are gone without any trace of an action or a refusal...
+    assert_eq!(dropped, 2);
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            EngineEvent::Action { .. }
+                | EngineEvent::GateDenied { .. }
+                | EngineEvent::ButtonIgnored { .. }
+        )),
+        "{events:?}"
+    );
+    assert!(engine.target().calls.is_empty());
+    // ...and everything that is not a press was processed as usual.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EngineEvent::ReceiverConnected { rx_instance_id } if rx_instance_id == "rx-1"
+    )));
+    // Nothing is left in the queue, and nothing is dropped where there is
+    // nothing to drop.
+    assert_eq!(engine.poll_discarding_buttons(), (Vec::new(), 0));
+    assert!(engine.poll().is_empty());
 }

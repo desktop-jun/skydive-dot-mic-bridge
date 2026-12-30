@@ -16,7 +16,7 @@
 //! [`enable_helper`](HelperBackedSkydiveUi::enable_helper) launches *this same
 //! executable* again with [`SELF_HELPER_FLAG`] (`--skydive-helper`) using
 //! `ShellExecuteExW(runas)` + `SW_HIDE` and waits for the authenticated
-//! connection, so the app ships and runs as a single `smb-app.exe` file.
+//! connection, so the app ships and runs as a single `skydive-dot-mic-bridge.exe` file.
 //! [`enable_helper_at`](HelperBackedSkydiveUi::enable_helper_at) keeps the
 //! separate-executable form (`smb-skydive-helper.exe serve-pipe ...`) for
 //! development and diagnostics. [`disable_helper`](HelperBackedSkydiveUi::disable_helper)
@@ -28,7 +28,6 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use smb_core::status::SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
@@ -51,8 +50,8 @@ use crate::uia::{
 /// for development and diagnostics; the app itself does not need it).
 pub const HELPER_EXE_NAME: &str = "smb-skydive-helper.exe";
 
-/// Command-line flag that switches `smb-app.exe` into the embedded helper
-/// mode. `smb-app.exe --skydive-helper --pipe <name> --parent-pid <pid> --token <token>`
+/// Command-line flag that switches `skydive-dot-mic-bridge.exe` into the embedded helper
+/// mode. `skydive-dot-mic-bridge.exe --skydive-helper --pipe <name> --parent-pid <pid> --token <token>`
 /// behaves exactly like `smb-skydive-helper.exe serve-pipe ...` and nothing else.
 pub const SELF_HELPER_FLAG: &str = "--skydive-helper";
 
@@ -129,7 +128,7 @@ impl HelperEnableOutcome {
     pub fn summary(&self) -> String {
         match self {
             Self::Connected { pid } => format!("connected (helper pid {pid})"),
-            Self::Cancelled => "the elevation prompt was cancelled".to_string(),
+            Self::Cancelled => "the elevation prompt was canceled".to_string(),
             Self::NotFound => format!("{HELPER_EXE_NAME} was not found at the given path"),
             Self::Rejected(reason) => format!("the helper was rejected: {reason}"),
             Self::Failed(reason) => format!("the helper could not be started: {reason}"),
@@ -381,7 +380,7 @@ impl HelperBackedSkydiveUi {
         let mut inner = self.inner.borrow_mut();
         if inner.connected.is_none() {
             return Err(UiError::Blocked(
-                SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA.to_string(),
+                smb_core::status::skydive_permission_required_message().to_string(),
             ));
         }
         let timeout = inner.request_timeout;
@@ -533,6 +532,7 @@ mod tests {
     use super::*;
     use crate::helper_ipc::HelperPipeClient;
     use crate::uia::fixtures;
+    use smb_core::status::SKYDIVE_PERMISSION_REQUIRED_MESSAGE_JA;
 
     #[test]
     fn disconnected_backend_blocks_invoke_and_falls_back_to_the_local_reader() {
@@ -565,11 +565,11 @@ mod tests {
         assert_eq!(
             helper_command_line(
                 SELF_HELPER_FLAG,
-                r"\\.\pipe\smb-skydive-helper-x",
+                r"\\.\pipe\SkydiveDotMicBridge-skydive-helper-x",
                 1234,
                 "abcd"
             ),
-            r#"--skydive-helper --pipe "\\.\pipe\smb-skydive-helper-x" --parent-pid 1234 --token abcd"#
+            r#"--skydive-helper --pipe "\\.\pipe\SkydiveDotMicBridge-skydive-helper-x" --parent-pid 1234 --token abcd"#
         );
         // The stand-alone form is kept for development and diagnostics.
         assert!(

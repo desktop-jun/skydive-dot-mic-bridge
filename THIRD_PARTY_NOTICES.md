@@ -4,7 +4,7 @@ This file lists the licences of the reference projects consulted while researchi
 
 ## 1. This project
 
-Skydive Mic Bridge (`crates/smb-core`, `crates/smb-dji`, `crates/smb-skydive`, `crates/smb-skydive-helper`, `crates/smb-app`, `crates/smb-diag`) is licensed under the **MIT License**. See [LICENSE](LICENSE):
+Skydive + Dot Mic Bridge (`crates/smb-core`, `crates/smb-dji`, `crates/smb-skydive`, `crates/smb-skydive-helper`, `crates/smb-app`, `crates/smb-diag`, including the original icons under `crates/smb-app/assets/icons/`) is licensed under the **MIT License**. See [LICENSE](LICENSE):
 
 ```
 MIT License

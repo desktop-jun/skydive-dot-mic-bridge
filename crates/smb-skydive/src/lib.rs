@@ -12,6 +12,9 @@
 //! * [`shortcut`] — user-configured [`ShortcutSpec`] parsing/validation and a
 //!   [`ShortcutSender`] abstraction with a Windows `SendInput` implementation.
 //!   No default shortcut is ever assumed.
+//! * [`app_launch`] — [`SkydiveAppLauncher`], which opens the packaged
+//!   Skydive app when no `Skydive.exe` process exists at all (the launch
+//!   shortcut reaches nothing then), without any error dialog.
 //! * [`controller`] — [`SkydiveController`], which implements
 //!   [`smb_core::target::ActionTarget`] and only acts on state-confirmed
 //!   transitions, with an explicit Dry-Run mode.
@@ -23,6 +26,7 @@
 
 #![warn(missing_docs)]
 
+pub mod app_launch;
 pub mod capture;
 pub mod controller;
 pub mod helper_backend;
@@ -31,8 +35,12 @@ pub mod integrity;
 pub mod shortcut;
 pub mod uia;
 
+pub use app_launch::{AppLaunchError, SkydiveAppLauncher, SKYDIVE_APP_USER_MODEL_ID};
 pub use capture::CaptureState;
-pub use controller::{ExecutionMode, IntentRecord, SettlePolicy, SkydiveController};
+pub use controller::{
+    ExecutionMode, IntentRecord, NoAppLauncher, SettlePolicy, SkydiveController, WarmUp,
+    WarmUpSkip, APP_REOPEN_GUARD_MS, COLD_LAUNCH_STANDBY_GRACE_MS,
+};
 pub use helper_backend::{
     HelperBackedSkydiveUi, HelperEnableOutcome, HelperStatus, HELPER_EXE_NAME,
 };
@@ -49,6 +57,8 @@ pub use uia::{
     SKYDIVE_PROCESS_NAME, VOICE_SESSION_TITLES,
 };
 
+#[cfg(windows)]
+pub use app_launch::WindowsSkydiveAppLauncher;
 #[cfg(windows)]
 pub use shortcut::WindowsShortcutSender;
 #[cfg(windows)]

@@ -84,6 +84,24 @@ impl TrayVisual {
     }
 }
 
+/// 「ダッシュボードを前面へ戻す」合図（累計回数）の受け取り。
+///
+/// 合図は届いた時点で使い切る。隠している間（トレイ常駐中）や最小化中に届いた
+/// 合図では前面へ出さず、後で表示したときに持ち越すこともしない。
+#[derive(Debug, Default)]
+pub struct RefocusLatch {
+    seen: u64,
+}
+
+impl RefocusLatch {
+    /// 最新の累計回数とウィンドウの状態を受け取る。いま前面へ戻すなら `true`。
+    pub fn observe(&mut self, seq: u64, visible: bool, minimized: bool) -> bool {
+        let raised = seq > self.seen;
+        self.seen = seq;
+        raised && visible && !minimized
+    }
+}
+
 /// 画面（WebView2）の段階。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PagePhase {
@@ -217,6 +235,25 @@ mod tests {
         assert!(!visual.observe(V::StopUnconfirmedAlert).alert);
         assert!(!visual.observe(V::Ready).alert);
         assert!(visual.observe(V::StopUnconfirmedAlert).alert);
+    }
+
+    #[test]
+    fn the_dashboard_is_brought_back_once_per_signal_and_only_while_shown() {
+        let mut latch = RefocusLatch::default();
+        // 合図なし（起動時や通常の更新）では何もしない。
+        assert!(!latch.observe(0, true, false));
+        // 合図 1 回につき 1 回だけ。
+        assert!(latch.observe(1, true, false));
+        assert!(!latch.observe(1, true, false));
+        assert!(latch.observe(2, true, false));
+
+        // トレイに隠れている間・最小化中は前面へ出さず、後で表示しても出さない。
+        assert!(!latch.observe(3, false, false));
+        assert!(!latch.observe(3, true, false));
+        assert!(!latch.observe(4, true, true));
+        assert!(!latch.observe(4, true, false));
+        // その後の新しい合図には応える。
+        assert!(latch.observe(5, true, false));
     }
 
     #[test]

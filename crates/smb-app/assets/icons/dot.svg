@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="dot-title dot-desc">
+  <!-- SPDX-License-Identifier: MIT -->
+  <title id="dot-title">Dot</title>
+  <desc id="dot-desc">An ivory cumulus, modelled in soft side light. Two graphite dots.</desc>
+  <defs>
+    <radialGradient id="pearl" gradientUnits="userSpaceOnUse" cx="125" cy="124" r="117" fx="85" fy="62">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.44" stop-color="#fbfcfe"/>
+      <stop offset="0.7" stop-color="#edf1f7"/>
+      <stop offset="0.84" stop-color="#d9e0eb"/>
+      <stop offset="0.96" stop-color="#9eacc4"/>
+      <stop offset="1" stop-color="#dfeafb"/>
+    </radialGradient>
+    <radialGradient id="silk" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" fx="-0.3" fy="-0.35">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.32" stop-color="#ffffff" stop-opacity="0.84"/>
+      <stop offset="0.63" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#f6f9ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lumen" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1">
+      <stop offset="0" stop-color="#fbfdff"/>
+      <stop offset="0.34" stop-color="#fbfdff" stop-opacity="0.94"/>
+      <stop offset="0.68" stop-color="#eef3fd" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#edf2fa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="occlusion" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1">
+      <stop offset="0" stop-color="#647184" stop-opacity="0.52"/>
+      <stop offset="0.45" stop-color="#8595ae" stop-opacity="0.29"/>
+      <stop offset="1" stop-color="#bac6d9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glaze" gradientUnits="userSpaceOnUse" x1="81" y1="25" x2="161" y2="232">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.97"/>
+      <stop offset="0.28" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="0.54" stop-color="#f7fcff" stop-opacity="0.17"/>
+      <stop offset="0.82" stop-color="#dceafd" stop-opacity="0.52"/>
+      <stop offset="1" stop-color="#f2f7ff" stop-opacity="0.68"/>
+    </linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="110" y1="112" x2="110" y2="144">
+      <stop offset="0" stop-color="#131a26"/>
+      <stop offset="1" stop-color="#263040"/>
+    </linearGradient>
+    <clipPath id="edge"><path d="M128 19C155.61 19 164.75 37.16 173.36 40.99C181.97 44.82 203.04 40.1 220.26 60.04C237.47 79.98 227.8 97.9 229.93 106.51C232.05 115.12 249.19 127.39 243.04 152.25C236.9 177.12 215.7 181.31 209.74 188.21C203.78 195.12 204.08 215.14 179.2 226.21C154.32 237.27 137.56 224.57 128 224.57C118.44 224.57 101.68 237.27 76.8 226.21C51.92 215.14 52.22 195.12 46.26 188.21C40.3 181.31 19.1 177.12 12.96 152.25C6.81 127.39 23.95 115.12 26.07 106.51C28.2 97.9 18.53 79.98 35.74 60.04C52.96 40.1 74.03 44.82 82.64 40.99C91.25 37.16 100.39 19 128 19Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#edge)">
+    <rect width="256" height="256" fill="url(#pearl)"/>
+    <circle r="1" transform="translate(175.29 35.20) rotate(-64.29) scale(41 22)" fill="url(#occlusion)" opacity="0.56"/>
+    <circle r="1" transform="translate(234.27 105.08) rotate(-12.86) scale(41 22)" fill="url(#occlusion)" opacity="0.77"/>
+    <circle r="1" transform="translate(213.22 192.22) rotate(38.57) scale(41 22)" fill="url(#occlusion)" opacity="0.82"/>
+    <circle r="1" transform="translate(128.00 231.00) rotate(90.00) scale(41 22)" fill="url(#occlusion)" opacity="0.68"/>
+    <circle r="1" transform="translate(42.78 192.22) rotate(141.43) scale(41 22)" fill="url(#occlusion)" opacity="0.44"/>
+    <circle r="1" transform="translate(21.73 105.08) rotate(192.86) scale(41 22)" fill="url(#occlusion)" opacity="0.30"/>
+    <circle r="1" transform="translate(80.71 35.20) rotate(244.29) scale(41 22)" fill="url(#occlusion)" opacity="0.35"/>
+    <circle r="1" transform="translate(124.00 61.00) scale(56 54)" fill="url(#silk)" opacity="0.81"/>
+    <circle r="1" transform="translate(175.60 83.59) scale(56 54)" fill="url(#silk)" opacity="0.63"/>
+    <circle r="1" transform="translate(188.35 134.35) scale(56 54)" fill="url(#silk)" opacity="0.47"/>
+    <circle r="1" transform="translate(152.64 175.06) scale(56 54)" fill="url(#silk)" opacity="0.44"/>
+    <circle r="1" transform="translate(95.36 175.06) scale(56 54)" fill="url(#silk)" opacity="0.57"/>
+    <circle r="1" transform="translate(59.65 134.35) scale(56 54)" fill="url(#silk)" opacity="0.76"/>
+    <circle r="1" transform="translate(72.40 83.59) scale(56 54)" fill="url(#silk)" opacity="0.87"/>
+    <circle r="1" transform="translate(121 113) scale(90 80)" fill="url(#lumen)"/>
+    <circle r="1" transform="translate(80 82) scale(102 94)" fill="url(#silk)" opacity=".75"/>
+    <path d="M128 19C155.61 19 164.75 37.16 173.36 40.99C181.97 44.82 203.04 40.1 220.26 60.04C237.47 79.98 227.8 97.9 229.93 106.51C232.05 115.12 249.19 127.39 243.04 152.25C236.9 177.12 215.7 181.31 209.74 188.21C203.78 195.12 204.08 215.14 179.2 226.21C154.32 237.27 137.56 224.57 128 224.57C118.44 224.57 101.68 237.27 76.8 226.21C51.92 215.14 52.22 195.12 46.26 188.21C40.3 181.31 19.1 177.12 12.96 152.25C6.81 127.39 23.95 115.12 26.07 106.51C28.2 97.9 18.53 79.98 35.74 60.04C52.96 40.1 74.03 44.82 82.64 40.99C91.25 37.16 100.39 19 128 19Z" fill="none" stroke="url(#glaze)" stroke-width="3.6"/>
+  </g>
+  <g fill="url(#ink)">
+    <rect x="91.5" y="110" width="21" height="32" rx="10.5"/>
+    <rect x="143.5" y="110" width="21" height="32" rx="10.5"/>
+  </g>
+</svg>

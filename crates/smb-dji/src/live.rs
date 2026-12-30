@@ -47,14 +47,14 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThread, ResetEvent, SetEvent, SetThreadPriority,
-    WaitForMultipleObjects, INFINITE, THREAD_PRIORITY_ABOVE_NORMAL,
+    WaitForMultipleObjects, INFINITE, THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use smb_core::event::{ButtonKind, EventEvidence, RawButtonAction, RawButtonEvent};
 use smb_core::safety::AllowlistedCommandFrame;
 use smb_core::volume_suppression::{monotonic_now_ms, VolumeSuppressionGate};
-use smb_core::{parse_device_id, DJI_VENDOR_ID};
+use smb_core::{parse_device_id, trf, DJI_VENDOR_ID};
 
 use crate::adapter::{AdapterError, AdapterEvent, EventWaker, ReceiverAdapter};
 use crate::bulk::{probe_bulk_access, BulkAccessStatus, BulkMonitor, WinUsbBulkReader};
@@ -360,7 +360,12 @@ impl StopEvent {
         // SAFETY: creates an unnamed event owned by the returned value.
         unsafe { CreateEventW(None, true, false, None) }
             .map(Self)
-            .map_err(|err| AdapterError::Transport(format!("停止イベントを作成できません: {err}")))
+            .map_err(|err| {
+                AdapterError::Transport(trf!(
+                    "停止イベントを作成できません: {err}",
+                    "Couldn't create the stop event: {err}"
+                ))
+            })
     }
 
     fn signal(&self) {
@@ -782,7 +787,7 @@ fn reader_worker(
 ) {
     // SAFETY: only raises the priority of the current thread.
     unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     let mut generation = 0u64;
     let mut buffer = vec![0u8; session.buffer_len];
@@ -825,7 +830,10 @@ fn reader_worker(
                 if let Ok(mut guard) = state.lock() {
                     guard.events.push_back(AdapterEvent::ProtocolUnknown {
                         rx_instance_id: Some(session.path.clone()),
-                        detail: format!("COL01 の読み取りが終了しました: {error}"),
+                        detail: trf!(
+                            "COL01 の読み取りが終了しました: {error}",
+                            "Reading COL01 ended: {error}"
+                        ),
                     });
                 }
                 break;
@@ -1112,9 +1120,20 @@ impl LiveReceiverAdapter {
     /// gate, so the runtime and the HID reader observe the same atomic policy
     /// and pulse state.
     pub fn start_with_gate(gate: Arc<VolumeSuppressionGate>) -> Result<Self, AdapterError> {
+        Self::start_readers(gate, true)
+    }
+
+    /// Use just shared, read-only HID input. No Bulk session or sender exists.
+    pub fn start_hid_only(gate: Arc<VolumeSuppressionGate>) -> Result<Self, AdapterError> {
+        Self::start_readers(gate, false)
+    }
+
+    fn start_readers(
+        gate: Arc<VolumeSuppressionGate>,
+        enable_bulk: bool,
+    ) -> Result<Self, AdapterError> {
         let state = Arc::new(Mutex::new(LiveState::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (command_tx, command_rx) = mpsc::channel();
 
         let hid_state = Arc::clone(&state);
         let hid_stop = Arc::clone(&stop);
@@ -1129,44 +1148,54 @@ impl LiveReceiverAdapter {
                 hid_supervisor(hid_state, hid_stop, hid_signal, hid_gate, hid_stop_event)
             })
             .map_err(|err| {
-                AdapterError::Transport(format!("HID 監視スレッドを起動できません: {err}"))
+                AdapterError::Transport(trf!(
+                    "HID 監視スレッドを起動できません: {err}",
+                    "Couldn't start the HID monitor thread: {err}"
+                ))
             })?;
 
-        let bulk_state = Arc::clone(&state);
-        let bulk_stop = Arc::clone(&stop);
-        let bulk_signal = Arc::clone(&signal);
-        let bulk_thread = match thread::Builder::new()
-            .name("smb-live-bulk".to_string())
-            .spawn(move || {
-                bulk_worker(
-                    bulk_state,
-                    bulk_stop,
-                    bulk_signal,
-                    command_rx,
-                    probe_bulk_access,
-                )
-            }) {
-            Ok(handle) => handle,
-            Err(err) => {
-                stop.store(true, Ordering::Relaxed);
-                stop_event.signal();
-                signal.notify();
-                let _ = hid_thread.join();
-                return Err(AdapterError::Transport(format!(
-                    "Bulk 監視スレッドを起動できません: {err}"
-                )));
-            }
+        let (commands, bulk_thread) = if enable_bulk {
+            let (command_tx, command_rx) = mpsc::channel();
+            let bulk_state = Arc::clone(&state);
+            let bulk_stop = Arc::clone(&stop);
+            let bulk_signal = Arc::clone(&signal);
+            let bulk_thread = match thread::Builder::new()
+                .name("smb-live-bulk".to_string())
+                .spawn(move || {
+                    bulk_worker(
+                        bulk_state,
+                        bulk_stop,
+                        bulk_signal,
+                        command_rx,
+                        probe_bulk_access,
+                    )
+                }) {
+                Ok(handle) => handle,
+                Err(err) => {
+                    stop.store(true, Ordering::Relaxed);
+                    stop_event.signal();
+                    signal.notify();
+                    let _ = hid_thread.join();
+                    return Err(AdapterError::Transport(trf!(
+                        "Bulk 監視スレッドを起動できません: {err}",
+                        "Couldn't start the Bulk monitor thread: {err}"
+                    )));
+                }
+            };
+            (Some(command_tx), Some(bulk_thread))
+        } else {
+            (None, None)
         };
 
         Ok(Self {
             state,
             stop,
-            commands: Mutex::new(Some(command_tx)),
+            commands: Mutex::new(commands),
             gate,
             signal,
             stop_event,
             hid_thread: Some(hid_thread),
-            bulk_thread: Some(bulk_thread),
+            bulk_thread,
         })
     }
 }

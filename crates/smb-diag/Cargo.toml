@@ -3,7 +3,7 @@ name = "smb-diag"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Read-only Windows diagnostics CLI for the DJI Wireless Mic Rx (Skydive Mic Bridge)."
+description = "Read-only Windows diagnostics CLI for the DJI Wireless Mic Rx (Skydive + Dot Mic Bridge)."
 
 [[bin]]
 name = "smb-diag"
